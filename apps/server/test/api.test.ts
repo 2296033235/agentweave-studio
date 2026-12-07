@@ -1,3 +1,5 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { MOCK_PROVIDER_ID } from '../src/db/seed';
 import { makeTestEnv, type TestEnv } from './helpers';
@@ -126,5 +128,86 @@ describe('API 契约、脱敏、引用保护与开箱模板实测', () => {
     expect(d2.nodes.find((n) => n.nodeId === 'quick')?.status).toBe('skipped');
     expect(d2.nodes.find((n) => n.nodeId === 'deep')?.status).toBe('completed');
     expect(d2.nodes.find((n) => n.nodeId === 'qa')?.status).toBe('completed');
+  });
+
+  it('8e. POST /api/providers/models 支持 Mock / OpenAI 兼容 / Ollama / Gemini 上游模型拉取与 Key 脱敏', async () => {
+    const { app } = setup();
+
+    // 1) Mock 提供方
+    const mockRes = await app.request('/api/providers/models', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ type: 'mock' }),
+    });
+    expect(mockRes.status).toBe(200);
+    const mockBody = (await mockRes.json()) as { result: { ok: boolean; models: { id: string }[] } };
+    expect(mockBody.result.ok).toBe(true);
+    expect(mockBody.result.models.map((m) => m.id)).toContain('mock-stream');
+
+    // 启动本地模拟上游服务
+    let receivedAuth = '';
+    const srv = http.createServer((req, res) => {
+      receivedAuth = req.headers.authorization ?? '';
+      res.setHeader('content-type', 'application/json');
+      if (req.url === '/v1/models') {
+        res.end(JSON.stringify({ data: [{ id: 'deepseek-chat' }, { id: 'deepseek-reasoner' }] }));
+        return;
+      }
+      if (req.url === '/api/tags') {
+        res.end(JSON.stringify({ models: [{ name: 'qwen2.5:7b' }, { name: 'llama3.2:3b' }] }));
+        return;
+      }
+      if (req.url?.startsWith('/v1beta/models')) {
+        res.end(
+          JSON.stringify({
+            models: [
+              { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+              { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] },
+            ],
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+    await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+    const port = (srv.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // 2) OpenAI 兼容：填入未带 /v1 的域名根地址，自动回退 /v1/models 并携带 Bearer Key
+      const oaRes = await app.request('/api/providers/models', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'openai_compatible', baseUrl: base, apiKey: 'sk-test-token' }),
+      });
+      const oaBody = (await oaRes.json()) as { result: { ok: boolean; models: { id: string }[] } };
+      expect(oaBody.result.ok).toBe(true);
+      expect(oaBody.result.models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner']);
+      expect(receivedAuth).toBe('Bearer sk-test-token');
+
+      // 3) Ollama 原生 /api/tags
+      const olRes = await app.request('/api/providers/models', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'ollama', baseUrl: base }),
+      });
+      const olBody = (await olRes.json()) as { result: { ok: boolean; models: { id: string }[] } };
+      expect(olBody.result.ok).toBe(true);
+      expect(olBody.result.models.map((m) => m.id)).toEqual(['llama3.2:3b', 'qwen2.5:7b']);
+
+      // 4) Gemini /v1beta/models（过滤非 generateContent 模型并去掉 models/ 前缀）
+      const gmRes = await app.request('/api/providers/models', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'google_gemini', baseUrl: `${base}/v1beta`, apiKey: 'AIza-demo' }),
+      });
+      const gmBody = (await gmRes.json()) as { result: { ok: boolean; models: { id: string }[] } };
+      expect(gmBody.result.ok).toBe(true);
+      expect(gmBody.result.models.map((m) => m.id)).toEqual(['gemini-2.5-flash']);
+    } finally {
+      await new Promise<void>((resolve) => srv.close(() => resolve()));
+    }
   });
 });

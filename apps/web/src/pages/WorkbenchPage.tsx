@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -26,6 +26,7 @@ import {
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import { OutputModal } from '../components/OutputModal';
+import { ResizeHandle, usePersistedPanelWidth } from '../components/ResizeHandle';
 import { RunStatusBadge, formatDuration } from '../components/StatusBadge';
 import { decorateEdgesWithRun } from '../components/canvas/edgeStyles';
 import { CanvasRuntimeContext, FLOW_NODE_TYPES } from '../components/canvas/FlowNodes';
@@ -48,6 +49,9 @@ function WorkbenchInner() {
 
   const [drawerTab, setDrawerTab] = useState<'config' | 'trace'>('config');
   const [issuesOpen, setIssuesOpen] = useState(false);
+  const workspaceRowRef = useRef<HTMLDivElement>(null);
+  const leftPanel = usePersistedPanelWidth('aw_workbench_left_width', 260, 200, 480);
+  const rightPanel = usePersistedPanelWidth('aw_workbench_right_width', 384, 300, 720);
   const [runModalOpen, setRunModalOpen] = useState(false);
   const [runStarting, setRunStarting] = useState(false);
   const [runStartError, setRunStartError] = useState<string | null>(null);
@@ -484,18 +488,34 @@ function WorkbenchInner() {
         </div>
       )}
 
-      {/* 主三栏区域 */}
-      <div className="relative flex flex-1 overflow-hidden">
+      {/* 主三栏区域（支持左右边框拖拽调宽） */}
+      <div ref={workspaceRowRef} className="relative flex flex-1 overflow-hidden">
         <PaletteSidebar
           agents={agents}
+          width={leftPanel.width}
           hasStartNode={editor.nodes.some((n) => n.type === 'start')}
           onQuickAddPrimitive={handleQuickAddPrimitive}
           onQuickAddAgent={handleQuickAddAgent}
         />
 
+        <ResizeHandle
+          side="left"
+          width={leftPanel.width}
+          min={200}
+          max={480}
+          getMaxWidth={() => {
+            const total = workspaceRowRef.current?.clientWidth ?? window.innerWidth;
+            return Math.max(200, total - rightPanel.width - 320);
+          }}
+          onChange={leftPanel.setWidth}
+          onCommit={leftPanel.persist}
+          onReset={leftPanel.reset}
+          ariaLabel="调整左侧角色资产栏宽度"
+        />
+
         {/* 中央 React Flow 画布 */}
         <div
-          className="relative flex-1 bg-slate-50"
+          className="relative min-w-0 flex-1 bg-slate-50"
           onDragOver={(e) => {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
@@ -553,8 +573,26 @@ function WorkbenchInner() {
           )}
         </div>
 
+        <ResizeHandle
+          side="right"
+          width={rightPanel.width}
+          min={300}
+          max={720}
+          getMaxWidth={() => {
+            const total = workspaceRowRef.current?.clientWidth ?? window.innerWidth;
+            return Math.max(300, total - leftPanel.width - 320);
+          }}
+          onChange={rightPanel.setWidth}
+          onCommit={rightPanel.persist}
+          onReset={rightPanel.reset}
+          ariaLabel="调整右侧节点配置与 Trace 面板宽度"
+        />
+
         {/* 右侧属性 / Trace 抽屉 */}
-        <aside className="flex h-full w-96 shrink-0 flex-col border-l border-slate-200 bg-white">
+        <aside
+          style={{ width: rightPanel.width }}
+          className="flex h-full shrink-0 flex-col bg-white"
+        >
           <div className="flex border-b border-slate-200 px-2 pt-2">
             <button
               type="button"

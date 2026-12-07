@@ -8,5 +8,5 @@ export function createLlmResolver(opts: { tokenDelayMs: number; selfBaseUrl: str
   return (type) => (type === 'mock' ? mockAdapter : aiSdkAdapter);
 }
 
-export { AiSdkAdapter, createLanguageModel, testProviderConnection } from './ai-sdk';
+export { AiSdkAdapter, createLanguageModel, fetchProviderModels, testProviderConnection } from './ai-sdk';
 export { MockAdapter } from './mock';

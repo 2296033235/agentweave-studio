@@ -12,6 +12,7 @@ import { AlertTriangle, Copy, Crown, ExternalLink, Pencil, Plus, Search, Sparkle
 import { Link } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import { Modal } from '../components/Modal';
+import { ModelPickerField } from '../components/ModelPickerField';
 import { useAppDataStore } from '../stores/appData';
 
 const PRESET_COLORS = ['#7c3aed', '#6366f1', '#2563eb', '#0ea5e9', '#14b8a6', '#22c55e', '#ea580c', '#db2777', '#9333ea', '#475569'];
@@ -409,8 +410,8 @@ export function AgentsPage() {
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <label className="block">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <label className="block sm:col-span-2">
               <span className="text-xs font-medium text-slate-700">模型提供方 *</span>
               <select
                 required
@@ -426,16 +427,6 @@ export function AgentsPage() {
               </select>
             </label>
             <label className="block">
-              <span className="text-xs font-medium text-slate-700">模型名称</span>
-              <input
-                type="text"
-                value={form.modelName}
-                onChange={(e) => setForm((f) => ({ ...f, modelName: e.target.value }))}
-                placeholder="留空用提供方默认"
-                className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
-              />
-            </label>
-            <label className="block">
               <span className="text-xs font-medium text-slate-700">温度 (0–2)</span>
               <input
                 type="number"
@@ -447,6 +438,21 @@ export function AgentsPage() {
                 className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
               />
             </label>
+          </div>
+
+          <div className="space-y-1">
+            <span className="block text-xs font-medium text-slate-700">模型名称</span>
+            <ModelPickerField
+              value={form.modelName}
+              onChange={(modelId) => setForm((f) => ({ ...f, modelName: modelId }))}
+              placeholder="留空使用提供方默认模型，或点右侧获取上游模型列表"
+              resetKey={form.providerId}
+              getFetchInput={() => {
+                const prov = providersById.get(form.providerId);
+                if (!prov) return null;
+                return { id: prov.id, type: prov.type, baseUrl: prov.baseUrl };
+              }}
+            />
           </div>
 
           <label className="block">

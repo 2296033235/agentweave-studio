@@ -5,6 +5,8 @@ import type {
   GraphValidationResult,
   ModelProviderPublic,
   ProviderInput,
+  ProviderModelsInput,
+  ProviderModelsResult,
   ProviderTestInput,
   ProviderTestResult,
   RunDetail,
@@ -70,6 +72,8 @@ export const api = {
   deleteProvider: (id: string) => request<{ ok: boolean }>(`/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   testProvider: (input: ProviderTestInput) =>
     request<{ result: ProviderTestResult }>('/providers/test', { method: 'POST', body: JSON.stringify(input) }).then((r) => r.result),
+  fetchProviderModels: (input: ProviderModelsInput) =>
+    request<{ result: ProviderModelsResult }>('/providers/models', { method: 'POST', body: JSON.stringify(input) }).then((r) => r.result),
 
   /* Agent 角色库 */
   listAgents: () => request<{ agents: Agent[] }>('/agents').then((r) => r.agents),

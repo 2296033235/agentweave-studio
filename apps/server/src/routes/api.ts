@@ -5,6 +5,7 @@ import {
   AgentInputSchema,
   formatZodError,
   ProviderInputSchema,
+  ProviderModelsInputSchema,
   ProviderTestInputSchema,
   RunInputSchema,
   SettingsInputSchema,
@@ -14,7 +15,7 @@ import {
   type RunEvent,
 } from '@agentweave/shared';
 import type { AppContext } from '../context';
-import { testProviderConnection } from '../engine/llm/ai-sdk';
+import { fetchProviderModels, testProviderConnection } from '../engine/llm/ai-sdk';
 import type { RunManager } from '../engine/run-manager';
 import { cloneAgent, createAgent, deleteAgent, getAgentOrThrow, listAgents, updateAgent } from '../services/agents';
 import { createProvider, deleteProvider, getProviderSecretConfig, listProviders, updateProvider } from '../services/providers';
@@ -80,6 +81,19 @@ export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
       baseUrl,
       apiKey,
       model,
+    });
+    return c.json({ result });
+  });
+
+  api.post('/providers/models', async (c) => {
+    const input = await parseJson(c, ProviderModelsInputSchema);
+    const saved = input.id ? getProviderSecretConfig(ctx, input.id) : null;
+    const apiKey = input.apiKey !== undefined ? input.apiKey : (saved?.apiKey ?? '');
+    const baseUrl = input.baseUrl.trim() || saved?.baseUrl || '';
+    const result = await fetchProviderModels({
+      type: input.type,
+      baseUrl,
+      apiKey,
     });
     return c.json({ result });
   });

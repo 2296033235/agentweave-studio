@@ -98,6 +98,26 @@ export interface ProviderTestResult {
   sample?: string;
 }
 
+export const ProviderModelsInputSchema = z.object({
+  id: z.string().optional(),
+  type: ProviderTypeSchema,
+  baseUrl: z.string().trim().max(500).default(''),
+  apiKey: z.string().max(4000).optional(),
+});
+export type ProviderModelsInput = z.input<typeof ProviderModelsInputSchema>;
+
+export interface ProviderModelItem {
+  id: string;
+  label?: string;
+}
+
+export interface ProviderModelsResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+  models: ProviderModelItem[];
+}
+
 /* ------------------------------------------------------------------ */
 /* Agent 角色资产                                                       */
 /* ------------------------------------------------------------------ */

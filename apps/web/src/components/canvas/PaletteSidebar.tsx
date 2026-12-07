@@ -11,6 +11,7 @@ export type DragPayload =
 interface PaletteSidebarProps {
   agents: Agent[];
   hasStartNode: boolean;
+  width?: number;
   onQuickAddPrimitive: (type: 'start' | 'condition_gate' | 'end') => void;
   onQuickAddAgent: (agent: Agent) => void;
 }
@@ -20,7 +21,7 @@ function setDragData(e: DragEvent, payload: DragPayload) {
   e.dataTransfer.effectAllowed = 'copy';
 }
 
-export function PaletteSidebar({ agents, hasStartNode, onQuickAddPrimitive, onQuickAddAgent }: PaletteSidebarProps) {
+export function PaletteSidebar({ agents, hasStartNode, width = 260, onQuickAddPrimitive, onQuickAddAgent }: PaletteSidebarProps) {
   const [query, setQuery] = useState('');
 
   const filtered = useMemo(() => {
@@ -38,7 +39,10 @@ export function PaletteSidebar({ agents, hasStartNode, onQuickAddPrimitive, onQu
   const workers = useMemo(() => filtered.filter((a) => a.roleType === 'worker'), [filtered]);
 
   return (
-    <aside className="flex h-full w-64 shrink-0 flex-col border-r border-slate-200 bg-white">
+    <aside
+      style={{ width }}
+      className="flex h-full shrink-0 flex-col bg-white"
+    >
       <div className="border-b border-slate-200 p-3">
         <div className="mb-2 text-[11px] font-semibold tracking-wider text-slate-500 uppercase">控制原语（拖拽或点击添加）</div>
         <div className="grid grid-cols-1 gap-1.5">

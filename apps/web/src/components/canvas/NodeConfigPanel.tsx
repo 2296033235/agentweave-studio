@@ -21,6 +21,7 @@ import {
 } from '@agentweave/shared';
 import { AlertCircle, AlertTriangle, ArrowDown, ArrowUp, Plus, RotateCcw, Trash2, Unlink } from 'lucide-react';
 import type { FlowNode } from '../../stores/editor';
+import { ModelPickerField } from '../ModelPickerField';
 import { VariableInserter } from '../VariableInserter';
 
 interface NodeConfigPanelProps {
@@ -423,32 +424,36 @@ function AgentConfigEditor({
           </select>
         </div>
 
-        <div className="grid grid-cols-3 gap-2">
-          <div className="col-span-2">
-            <FieldHeader label="模型名称" field="modelName" />
-            <input
-              type="text"
-              value={curModel}
-              onChange={(e) => setOverride('modelName', e.target.value)}
-              placeholder="留空用提供方默认模型"
-              className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
-          <div>
-            <FieldHeader label="温度" field="temperature" />
-            <input
-              type="number"
-              min={0}
-              max={2}
-              step={0.1}
-              value={curTemp}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                if (!Number.isNaN(v)) setOverride('temperature', Math.max(0, Math.min(2, v)));
-              }}
-              className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
-            />
-          </div>
+        <div>
+          <FieldHeader label="模型名称" field="modelName" />
+          <ModelPickerField
+            compact
+            value={curModel}
+            onChange={(modelId) => setOverride('modelName', modelId)}
+            placeholder="留空用提供方默认模型"
+            resetKey={`${nodeId}|${curProviderId}`}
+            getFetchInput={() => {
+              const prov = providers.find((p) => p.id === curProviderId);
+              if (!prov) return null;
+              return { id: prov.id, type: prov.type, baseUrl: prov.baseUrl };
+            }}
+          />
+        </div>
+
+        <div>
+          <FieldHeader label="温度 (0–2)" field="temperature" />
+          <input
+            type="number"
+            min={0}
+            max={2}
+            step={0.1}
+            value={curTemp}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              if (!Number.isNaN(v)) setOverride('temperature', Math.max(0, Math.min(2, v)));
+            }}
+            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+          />
         </div>
 
         <div>

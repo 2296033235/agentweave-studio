@@ -3,6 +3,7 @@ import type { ModelProviderPublic, ProviderTestResult, ProviderType, SearchProvi
 import { CheckCircle2, Cpu, FolderCheck, Globe, Loader2, Pencil, Plus, Save, Server, Trash2, XCircle, Zap } from 'lucide-react';
 import { api } from '../api';
 import { Modal } from '../components/Modal';
+import { ModelPickerField } from '../components/ModelPickerField';
 import { useAppDataStore } from '../stores/appData';
 
 const PROVIDER_TYPE_LABELS: Record<ProviderType, string> = {
@@ -577,16 +578,21 @@ export function SettingsPage() {
             </>
           )}
 
-          <label className="block">
-            <span className="text-xs font-medium text-slate-700">默认模型名称</span>
-            <input
-              type="text"
+          <div className="space-y-1">
+            <span className="block text-xs font-medium text-slate-700">默认模型名称</span>
+            <ModelPickerField
               value={provForm.defaultModel}
-              onChange={(e) => setProvForm((f) => ({ ...f, defaultModel: e.target.value }))}
+              onChange={(modelId) => setProvForm((f) => ({ ...f, defaultModel: modelId }))}
               placeholder="如 gpt-4o-mini / gemini-2.5-flash / qwen2.5:7b"
-              className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+              resetKey={`${editingProv?.id ?? 'new'}|${provForm.type}|${provForm.baseUrl}`}
+              getFetchInput={() => ({
+                ...(editingProv ? { id: editingProv.id } : {}),
+                type: provForm.type,
+                baseUrl: provForm.baseUrl,
+                ...(provForm.apiKey ? { apiKey: provForm.apiKey } : provForm.clearApiKey ? { apiKey: '' } : {}),
+              })}
             />
-          </label>
+          </div>
 
           {modalTestResult && (
             <div

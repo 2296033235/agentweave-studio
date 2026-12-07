@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Background, BackgroundVariant, Controls, MiniMap, ReactFlow, ReactFlowProvider } from '@xyflow/react';
 import type { RunDetail } from '@agentweave/shared';
 import { AlertCircle, ArrowLeft, FileOutput, Square } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { OutputModal } from '../components/OutputModal';
+import { ResizeHandle, usePersistedPanelWidth } from '../components/ResizeHandle';
 import { RunStatusBadge, formatDuration, formatTime } from '../components/StatusBadge';
 import { decorateEdgesWithRun } from '../components/canvas/edgeStyles';
 import { CanvasRuntimeContext, FLOW_NODE_TYPES } from '../components/canvas/FlowNodes';
@@ -23,6 +24,8 @@ function RunDetailInner() {
   const [error, setError] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [outputOpen, setOutputOpen] = useState(false);
+  const bodyRowRef = useRef<HTMLDivElement>(null);
+  const rightPanel = usePersistedPanelWidth('aw_workbench_right_width', 384, 300, 720);
 
   useEffect(() => {
     if (!id) return;
@@ -173,8 +176,8 @@ function RunDetailInner() {
         </div>
       )}
 
-      <div className="flex flex-1 overflow-hidden">
-        <div className="relative flex-1 bg-slate-50">
+      <div ref={bodyRowRef} className="flex flex-1 overflow-hidden">
+        <div className="relative min-w-0 flex-1 bg-slate-50">
           {detail.graph ? (
             <CanvasRuntimeContext.Provider value={runtimeCtx}>
               <ReactFlow
@@ -198,7 +201,22 @@ function RunDetailInner() {
           )}
         </div>
 
-        <aside className="flex h-full w-96 shrink-0 flex-col border-l border-slate-200 bg-white">
+        <ResizeHandle
+          side="right"
+          width={rightPanel.width}
+          min={300}
+          max={720}
+          getMaxWidth={() => {
+            const total = bodyRowRef.current?.clientWidth ?? window.innerWidth;
+            return Math.max(300, total - 320);
+          }}
+          onChange={rightPanel.setWidth}
+          onCommit={rightPanel.persist}
+          onReset={rightPanel.reset}
+          ariaLabel="调整右侧 Trace 回放面板宽度"
+        />
+
+        <aside style={{ width: rightPanel.width }} className="flex h-full shrink-0 flex-col bg-white">
           <div className="border-b border-slate-200 px-4 py-3 text-xs font-semibold text-slate-800">节点执行 Trace 回放</div>
           <div className="flex-1 overflow-y-auto p-4">
             {selectedNodeId ? (
