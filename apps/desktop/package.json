@@ -1,0 +1,30 @@
+{
+  "name": "@agentweave/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AgentWeave Studio Desktop (Electron)",
+  "scripts": {
+    "icon": "node scripts/generate-icon.mjs",
+    "prepare:app": "node scripts/prepare.mjs",
+    "start": "npm run prepare:app && electron stage",
+    "pack:dir": "npm run prepare:app && electron-builder --config electron-builder.yml --dir",
+    "dist": "npm run prepare:app && electron-builder --config electron-builder.yml",
+    "dist:win": "npm run prepare:app && electron-builder --config electron-builder.yml --win",
+    "dist:mac": "npm run prepare:app && electron-builder --config electron-builder.yml --mac",
+    "dist:linux": "npm run prepare:app && electron-builder --config electron-builder.yml --linux",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "electron": "40.10.6",
+    "electron-builder": "26.18.0",
+    "esbuild": "^0.27.7",
+    "prebuild-install": "^7.1.3",
+    "typescript": "~5.9.3"
+  },
+  "allowScripts": {
+    "electron@40.10.6": true,
+    "esbuild@0.27.7": true,
+    "electron-winstaller@5.4.0": true
+  }
+}

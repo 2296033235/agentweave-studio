@@ -1,0 +1,37 @@
+{
+  "name": "agentweave-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AgentWeave Studio — 纯本地单机 Web 多 Agent 协作工作台",
+  "workspaces": [
+    "packages/shared",
+    "apps/server",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n server,web -c blue,magenta \"npm run dev -w @agentweave/server\" \"npm run dev -w @agentweave/web\"",
+    "build": "npm run build -w @agentweave/web && npm run build -w @agentweave/server",
+    "start": "npm run start -w @agentweave/server",
+    "test": "npm run test --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "desktop:install": "npm --prefix apps/desktop install",
+    "desktop:start": "npm --prefix apps/desktop run start",
+    "desktop:dist": "npm --prefix apps/desktop run dist",
+    "desktop:dist:win": "npm --prefix apps/desktop run dist:win"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "concurrently": "^9.2.0",
+    "typescript": "~5.9.3",
+    "vitest": "^3.2.4"
+  },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true,
+    "esbuild@0.28.2": true,
+    "esbuild@0.27.7": true
+  }
+}

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+data/
+apps/desktop/stage/
+apps/desktop/release/
+*.db
+*.db-shm
+*.db-wal
+.secret.key
+.env
+.env.local

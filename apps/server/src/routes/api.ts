@@ -1,0 +1,304 @@
+import { Hono, type Context } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { z } from 'zod';
+import {
+  AgentInputSchema,
+  formatZodError,
+  ProviderInputSchema,
+  ProviderTestInputSchema,
+  RunInputSchema,
+  SettingsInputSchema,
+  TOOL_META,
+  WorkflowGraphSchema,
+  WorkflowInputSchema,
+  type RunEvent,
+} from '@agentweave/shared';
+import type { AppContext } from '../context';
+import { testProviderConnection } from '../engine/llm/ai-sdk';
+import type { RunManager } from '../engine/run-manager';
+import { cloneAgent, createAgent, deleteAgent, getAgentOrThrow, listAgents, updateAgent } from '../services/agents';
+import { createProvider, deleteProvider, getProviderSecretConfig, listProviders, updateProvider } from '../services/providers';
+import { deleteRun, listRuns } from '../services/runs';
+import { checkWorkspaceRoot, getPublicSettings, updateSettings } from '../services/settings';
+import { createWorkflow, deleteWorkflow, duplicateWorkflow, getWorkflow, listWorkflows, updateWorkflow, validateGraphWithDb } from '../services/workflows';
+import { HttpError, nowIso } from '../util';
+
+async function parseJson<T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> {
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    throw new HttpError(400, '请求体不是合法的 JSON', 'invalid_json');
+  }
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new HttpError(400, formatZodError(parsed.error), 'validation_error', parsed.error.issues);
+  }
+  return parsed.data;
+}
+
+function isTerminalRunEvent(ev: RunEvent): boolean {
+  return ev.type === 'run:complete' || ev.type === 'run:error' || ev.type === 'run:cancelled';
+}
+
+const ValidateBodySchema = z.object({ graph: WorkflowGraphSchema });
+const CheckWorkspaceBodySchema = z.object({ path: z.string().max(1000).default('') });
+
+export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
+  const api = new Hono();
+
+  api.get('/health', (c) => c.json({ ok: true, time: nowIso() }));
+
+  /* ---------- 模型提供方 ---------- */
+  api.get('/providers', (c) => c.json({ providers: listProviders(ctx) }));
+
+  api.post('/providers', async (c) => {
+    const input = await parseJson(c, ProviderInputSchema);
+    const provider = createProvider(ctx, input);
+    return c.json({ provider }, 201);
+  });
+
+  api.put('/providers/:id', async (c) => {
+    const input = await parseJson(c, ProviderInputSchema);
+    const provider = updateProvider(ctx, c.req.param('id'), input);
+    return c.json({ provider });
+  });
+
+  api.delete('/providers/:id', (c) => {
+    deleteProvider(ctx, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  api.post('/providers/test', async (c) => {
+    const input = await parseJson(c, ProviderTestInputSchema);
+    const saved = input.id ? getProviderSecretConfig(ctx, input.id) : null;
+    const apiKey = input.apiKey !== undefined ? input.apiKey : (saved?.apiKey ?? '');
+    const baseUrl = input.baseUrl.trim() || saved?.baseUrl || '';
+    const model = input.model.trim() || saved?.defaultModel || '';
+    const result = await testProviderConnection({
+      type: input.type,
+      baseUrl,
+      apiKey,
+      model,
+    });
+    return c.json({ result });
+  });
+
+  /* ---------- Agent 角色资产 ---------- */
+  api.get('/agents', (c) => c.json({ agents: listAgents(ctx, true) }));
+
+  api.get('/agents/:id', (c) => c.json({ agent: getAgentOrThrow(ctx, c.req.param('id')) }));
+
+  api.post('/agents', async (c) => {
+    const input = await parseJson(c, AgentInputSchema);
+    const agent = createAgent(ctx, input);
+    return c.json({ agent }, 201);
+  });
+
+  api.put('/agents/:id', async (c) => {
+    const input = await parseJson(c, AgentInputSchema);
+    const agent = updateAgent(ctx, c.req.param('id'), input);
+    return c.json({ agent });
+  });
+
+  api.delete('/agents/:id', (c) => {
+    deleteAgent(ctx, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  api.post('/agents/:id/clone', (c) => {
+    const agent = cloneAgent(ctx, c.req.param('id'));
+    return c.json({ agent }, 201);
+  });
+
+  /* ---------- 工作流 ---------- */
+  api.get('/workflows', (c) => c.json({ workflows: listWorkflows(ctx) }));
+
+  api.get('/workflows/:id', (c) => c.json({ workflow: getWorkflow(ctx, c.req.param('id')) }));
+
+  api.post('/workflows', async (c) => {
+    const input = await parseJson(c, WorkflowInputSchema);
+    const workflow = createWorkflow(ctx, input);
+    return c.json({ workflow }, 201);
+  });
+
+  api.put('/workflows/:id', async (c) => {
+    const input = await parseJson(c, WorkflowInputSchema);
+    const workflow = updateWorkflow(ctx, c.req.param('id'), input);
+    return c.json({ workflow });
+  });
+
+  api.delete('/workflows/:id', (c) => {
+    deleteWorkflow(ctx, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  api.post('/workflows/:id/duplicate', (c) => {
+    const workflow = duplicateWorkflow(ctx, c.req.param('id'));
+    return c.json({ workflow }, 201);
+  });
+
+  api.post('/workflows/validate', async (c) => {
+    const { graph } = await parseJson(c, ValidateBodySchema);
+    return c.json(validateGraphWithDb(ctx, graph));
+  });
+
+  api.post('/workflows/:id/runs', async (c) => {
+    const body = await parseJson(c, RunInputSchema);
+    const res = runManager.startRun(c.req.param('id'), body.input);
+    return c.json(res, 201);
+  });
+
+  /* ---------- 运行与 SSE 流 ---------- */
+  api.get('/runs', (c) => {
+    const workflowId = c.req.query('workflowId') || undefined;
+    const rawLimit = c.req.query('limit');
+    const limit = rawLimit ? Number(rawLimit) : undefined;
+    return c.json({ runs: listRuns(ctx, { workflowId, limit: Number.isFinite(limit) ? limit : undefined }) });
+  });
+
+  api.get('/runs/:id', (c) => c.json({ run: runManager.getDetail(c.req.param('id')) }));
+
+  api.post('/runs/:id/cancel', (c) => {
+    const runId = c.req.param('id');
+    const cancelled = runManager.cancel(runId);
+    return c.json({ ok: true, cancelled });
+  });
+
+  api.delete('/runs/:id', (c) => {
+    const runId = c.req.param('id');
+    if (runManager.isActive(runId)) runManager.cancel(runId);
+    deleteRun(ctx, runId);
+    return c.json({ ok: true });
+  });
+
+  api.get('/runs/:id/stream', (c) => {
+    const runId = c.req.param('id');
+    c.header('Cache-Control', 'no-cache, no-transform');
+    c.header('X-Accel-Buffering', 'no');
+
+    return streamSSE(c, async (stream) => {
+      let seq = 1;
+      const queue: RunEvent[] = [];
+      let notify: (() => void) | null = null;
+      let aborted = false;
+
+      const sub = runManager.subscribe(runId, (ev) => {
+        queue.push(ev);
+        if (notify) {
+          const fn = notify;
+          notify = null;
+          fn();
+        }
+      });
+
+      if (!sub) {
+        try {
+          const detail = runManager.getDetail(runId);
+          await stream.writeSSE({
+            id: String(seq++),
+            event: 'run:snapshot',
+            data: JSON.stringify(detail),
+          });
+        } catch (err) {
+          const msg = err instanceof HttpError ? err.message : '运行记录不存在';
+          await stream.writeSSE({
+            id: String(seq++),
+            event: 'error',
+            data: JSON.stringify({ error: msg }),
+          });
+        }
+        return;
+      }
+
+      stream.onAbort(() => {
+        aborted = true;
+        sub.unsubscribe();
+        if (notify) {
+          const fn = notify;
+          notify = null;
+          fn();
+        }
+      });
+
+      try {
+        // 先发送已产生的历史事件
+        for (const ev of sub.replay) {
+          if (aborted) return;
+          await stream.writeSSE({
+            id: String(seq++),
+            event: ev.type,
+            data: JSON.stringify(ev),
+          });
+          if (isTerminalRunEvent(ev)) return;
+        }
+
+        while (!aborted) {
+          while (queue.length > 0) {
+            const ev = queue.shift()!;
+            if (aborted) return;
+            await stream.writeSSE({
+              id: String(seq++),
+              event: ev.type,
+              data: JSON.stringify(ev),
+            });
+            if (isTerminalRunEvent(ev)) return;
+          }
+
+          if (aborted) return;
+          let pingTimer: ReturnType<typeof setTimeout> | undefined;
+          const gotEvent = await new Promise<boolean>((resolve) => {
+            notify = () => {
+              if (pingTimer) clearTimeout(pingTimer);
+              resolve(true);
+            };
+            pingTimer = setTimeout(() => {
+              notify = null;
+              resolve(false);
+            }, 15_000);
+          });
+
+          if (!gotEvent && !aborted) {
+            await stream.writeSSE({ event: 'ping', data: nowIso() });
+          }
+        }
+      } finally {
+        sub.unsubscribe();
+      }
+    });
+  });
+
+  /* ---------- 本地设置与工具 ---------- */
+  api.get('/settings', (c) => c.json({ settings: getPublicSettings(ctx) }));
+
+  api.put('/settings', async (c) => {
+    const input = await parseJson(c, SettingsInputSchema);
+    const settings = updateSettings(ctx, input);
+    return c.json({ settings });
+  });
+
+  api.post('/settings/check-workspace', async (c) => {
+    const { path: targetPath } = await parseJson(c, CheckWorkspaceBodySchema);
+    return c.json(checkWorkspaceRoot(targetPath));
+  });
+
+  api.get('/tools', (c) => c.json({ tools: TOOL_META }));
+
+  /* ---------- 内置确定性模拟市场数据接口（供预设模板 http_request 演示） ---------- */
+  api.get('/mock/market-data', (c) =>
+    c.json({
+      source: 'AgentWeave Local Mock Market Feed',
+      updatedAt: '2026-Q4',
+      currency: 'USD',
+      products: [
+        { name: 'CodeCraft Pro', marketShare: '28.4%', monthlyActiveUsers: 4200000, pricePerSeatUsd: 19, growthQoQ: '+14.2%' },
+        { name: 'DevPilot AI', marketShare: '21.7%', monthlyActiveUsers: 3150000, pricePerSeatUsd: 15, growthQoQ: '+18.9%' },
+        { name: 'LingMa Studio', marketShare: '17.3%', monthlyActiveUsers: 2480000, pricePerSeatUsd: 12, growthQoQ: '+26.5%' },
+        { name: 'OpenCoder Local', marketShare: '12.6%', monthlyActiveUsers: 1850000, pricePerSeatUsd: 0, growthQoQ: '+41.0%' },
+        { name: 'EnterpriseForge', marketShare: '9.8%', monthlyActiveUsers: 960000, pricePerSeatUsd: 39, growthQoQ: '+9.4%' },
+      ],
+    }),
+  );
+
+  return api;
+}

@@ -1,0 +1,141 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(203 213 225) transparent;
+  }
+}
+
+@keyframes aw-node-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.45), 0 4px 16px -2px rgba(59, 130, 246, 0.2);
+  }
+  50% {
+    box-shadow: 0 0 0 8px rgba(59, 130, 246, 0), 0 6px 20px -2px rgba(59, 130, 246, 0.32);
+  }
+}
+
+.aw-node-running {
+  animation: aw-node-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes aw-edge-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.react-flow__edge.aw-edge-running path.react-flow__edge-path {
+  stroke: #3b82f6;
+  stroke-width: 2.5;
+  stroke-dasharray: 6 6;
+  animation: aw-edge-flow 0.7s linear infinite;
+}
+
+.react-flow__edge.aw-edge-skipped path.react-flow__edge-path {
+  stroke: #f59e0b;
+  stroke-width: 2;
+  stroke-dasharray: 5 5;
+  opacity: 0.7;
+}
+
+.react-flow__edge.aw-edge-completed path.react-flow__edge-path {
+  stroke: #10b981;
+  stroke-width: 2.2;
+}
+
+/* Markdown 渲染基础排版 */
+.aw-markdown {
+  font-size: 0.875rem;
+  line-height: 1.65;
+  color: #1e293b;
+}
+.aw-markdown h1,
+.aw-markdown h2,
+.aw-markdown h3 {
+  font-weight: 600;
+  color: #0f172a;
+  margin-top: 1em;
+  margin-bottom: 0.4em;
+}
+.aw-markdown h1 {
+  font-size: 1.25rem;
+}
+.aw-markdown h2 {
+  font-size: 1.08rem;
+}
+.aw-markdown h3 {
+  font-size: 0.96rem;
+}
+.aw-markdown p {
+  margin: 0.45em 0;
+}
+.aw-markdown ul,
+.aw-markdown ol {
+  margin: 0.45em 0;
+  padding-left: 1.35em;
+}
+.aw-markdown ul {
+  list-style-type: disc;
+}
+.aw-markdown ol {
+  list-style-type: decimal;
+}
+.aw-markdown blockquote {
+  border-left: 3px solid #cbd5e1;
+  padding-left: 0.75rem;
+  color: #475569;
+  margin: 0.5em 0;
+}
+.aw-markdown pre {
+  background: #0f172a;
+  color: #e2e8f0;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.5rem;
+  overflow-x: auto;
+  font-size: 0.8rem;
+}
+.aw-markdown code {
+  background: #f1f5f9;
+  color: #0f172a;
+  padding: 0.1rem 0.3rem;
+  border-radius: 0.25rem;
+  font-size: 0.82em;
+}
+.aw-markdown pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+.aw-markdown table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.6em 0;
+  font-size: 0.82rem;
+}
+.aw-markdown th,
+.aw-markdown td {
+  border: 1px solid #cbd5e1;
+  padding: 0.35rem 0.55rem;
+  text-align: left;
+}
+.aw-markdown th {
+  background: #f8fafc;
+  font-weight: 600;
+}
+.aw-markdown a {
+  color: #4f46e5;
+  text-decoration: underline;
+}

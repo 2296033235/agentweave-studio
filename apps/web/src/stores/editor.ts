@@ -1,0 +1,389 @@
+import {
+  addEdge,
+  applyEdgeChanges,
+  applyNodeChanges,
+  type Connection,
+  type Edge,
+  type EdgeChange,
+  type Node,
+  type NodeChange,
+  type Viewport,
+} from '@xyflow/react';
+import {
+  validateWorkflowGraph,
+  type Agent,
+  type GraphValidationResult,
+  type NodeType,
+  type Workflow,
+  type WorkflowEdge,
+  type WorkflowGraph,
+  type WorkflowNode,
+} from '@agentweave/shared';
+import { create } from 'zustand';
+import { api } from '../api';
+import { useAppDataStore } from './appData';
+
+export type FlowNode = Node<Record<string, unknown>, NodeType>;
+export type FlowEdge = Edge;
+
+export function workflowToFlow(graph: WorkflowGraph): { nodes: FlowNode[]; edges: FlowEdge[] } {
+  const nodes: FlowNode[] = graph.nodes.map((n) => ({
+    id: n.id,
+    type: n.type,
+    position: { x: n.position.x, y: n.position.y },
+    data: { ...(n.data as Record<string, unknown>) },
+  }));
+  const edges: FlowEdge[] = graph.edges.map((e) => ({
+    id: e.id,
+    source: e.source,
+    target: e.target,
+    sourceHandle: e.sourceHandle ?? undefined,
+    targetHandle: e.targetHandle ?? undefined,
+    type: 'smoothstep',
+  }));
+  return { nodes, edges };
+}
+
+export function flowToWorkflowGraph(nodes: FlowNode[], edges: FlowEdge[], viewport: Viewport): WorkflowGraph {
+  const wfNodes = nodes.map((n) => ({
+    id: n.id,
+    type: (n.type ?? 'worker_agent') as NodeType,
+    position: { x: Math.round(n.position.x), y: Math.round(n.position.y) },
+    data: n.data,
+  })) as unknown as WorkflowNode[];
+
+  const wfEdges: WorkflowEdge[] = edges.map((e) => ({
+    id: e.id,
+    source: e.source,
+    target: e.target,
+    ...(e.sourceHandle ? { sourceHandle: e.sourceHandle } : {}),
+    ...(e.targetHandle ? { targetHandle: e.targetHandle } : {}),
+  }));
+
+  return {
+    nodes: wfNodes,
+    edges: wfEdges,
+    viewport: { x: viewport.x, y: viewport.y, zoom: viewport.zoom > 0 ? viewport.zoom : 1 },
+  };
+}
+
+function runValidation(nodes: FlowNode[], edges: FlowEdge[], viewport: Viewport): GraphValidationResult {
+  const { agents, providers } = useAppDataStore.getState();
+  const agentMap = new Map(agents.map((a) => [a.id, a]));
+  const providerIds = new Set(providers.map((p) => p.id));
+  const graph = flowToWorkflowGraph(nodes, edges, viewport);
+  return validateWorkflowGraph(graph, { agents: agentMap, providerIds });
+}
+
+function nextNodeId(nodes: FlowNode[], prefix: string): string {
+  const existing = new Set(nodes.map((n) => n.id));
+  if (prefix === 'start' && !existing.has('start')) return 'start';
+  let idx = 1;
+  while (existing.has(`${prefix}_${idx}`)) idx++;
+  return `${prefix}_${idx}`;
+}
+
+export function makeEmptyGraph(): WorkflowGraph {
+  return {
+    viewport: { x: 80, y: 120, zoom: 0.9 },
+    nodes: [
+      {
+        id: 'start',
+        type: 'start',
+        position: { x: 40, y: 160 },
+        data: {
+          label: '开始',
+          fields: [{ name: 'input', label: '任务输入', required: true, defaultValue: '', multiline: true }],
+        },
+      },
+      {
+        id: 'end_1',
+        type: 'end',
+        position: { x: 640, y: 160 },
+        data: { label: '最终输出', outputTemplate: '{{start.input}}' },
+      },
+    ],
+    edges: [],
+  };
+}
+
+interface EditorState {
+  workflowId: string | null;
+  name: string;
+  description: string;
+  isPreset: boolean;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+  viewport: Viewport;
+  dirty: boolean;
+  saving: boolean;
+  loading: boolean;
+  selectedNodeId: string | null;
+  validation: GraphValidationResult;
+
+  loadWorkflow: (id: string) => Promise<Workflow>;
+  createNewWorkflow: (name?: string) => Promise<Workflow>;
+  setName: (name: string) => void;
+  setDescription: (desc: string) => void;
+  setViewport: (vp: Viewport) => void;
+  setSelectedNodeId: (id: string | null) => void;
+
+  onNodesChange: (changes: NodeChange<FlowNode>[]) => void;
+  onEdgesChange: (changes: EdgeChange<FlowEdge>[]) => void;
+  onConnect: (connection: Connection) => void;
+
+  addPrimitiveNode: (type: 'start' | 'condition_gate' | 'end', position: { x: number; y: number }) => string | null;
+  addAgentNode: (agent: Agent, position: { x: number; y: number }) => string;
+  updateNodeData: (nodeId: string, updater: (prev: Record<string, unknown>) => Record<string, unknown>) => void;
+  deleteNode: (nodeId: string) => void;
+  deleteEdge: (edgeId: string) => void;
+  revalidate: () => void;
+  save: () => Promise<Workflow>;
+  getCurrentGraph: () => WorkflowGraph;
+}
+
+const EMPTY_VALIDATION: GraphValidationResult = { valid: true, issues: [], order: [], cycleNodeIds: [] };
+
+export const useEditorStore = create<EditorState>((set, get) => ({
+  workflowId: null,
+  name: '',
+  description: '',
+  isPreset: false,
+  nodes: [],
+  edges: [],
+  viewport: { x: 0, y: 0, zoom: 1 },
+  dirty: false,
+  saving: false,
+  loading: false,
+  selectedNodeId: null,
+  validation: EMPTY_VALIDATION,
+
+  async loadWorkflow(id: string) {
+    set({ loading: true });
+    try {
+      const wf = await api.getWorkflow(id);
+      const { nodes, edges } = workflowToFlow(wf.graph);
+      const viewport = wf.graph.viewport ?? { x: 0, y: 0, zoom: 1 };
+      const validation = runValidation(nodes, edges, viewport);
+      set({
+        workflowId: wf.id,
+        name: wf.name,
+        description: wf.description,
+        isPreset: wf.isPreset,
+        nodes,
+        edges,
+        viewport,
+        dirty: false,
+        loading: false,
+        selectedNodeId: null,
+        validation,
+      });
+      return wf;
+    } catch (e) {
+      set({ loading: false });
+      throw e;
+    }
+  },
+
+  async createNewWorkflow(name = '未命名工作流') {
+    const wf = await api.createWorkflow({ name, description: '', graph: makeEmptyGraph() });
+    await useAppDataStore.getState().reloadWorkflows();
+    const { nodes, edges } = workflowToFlow(wf.graph);
+    const viewport = wf.graph.viewport;
+    set({
+      workflowId: wf.id,
+      name: wf.name,
+      description: wf.description,
+      isPreset: wf.isPreset,
+      nodes,
+      edges,
+      viewport,
+      dirty: false,
+      selectedNodeId: null,
+      validation: runValidation(nodes, edges, viewport),
+    });
+    return wf;
+  },
+
+  setName(name) {
+    set({ name, dirty: true });
+  },
+
+  setDescription(description) {
+    set({ description, dirty: true });
+  },
+
+  setViewport(viewport) {
+    set({ viewport });
+  },
+
+  setSelectedNodeId(selectedNodeId) {
+    set({ selectedNodeId });
+  },
+
+  onNodesChange(changes) {
+    const nextNodes = applyNodeChanges(changes, get().nodes);
+    const meaningful = changes.some((c) => c.type !== 'select' && c.type !== 'dimensions');
+    const selected = changes.find((c) => c.type === 'select' && c.selected);
+    const removedSelected = changes.some((c) => c.type === 'remove' && c.id === get().selectedNodeId);
+    const nextEdges = changes.some((c) => c.type === 'remove')
+      ? get().edges.filter((e) => nextNodes.some((n) => n.id === e.source) && nextNodes.some((n) => n.id === e.target))
+      : get().edges;
+
+    set({
+      nodes: nextNodes,
+      edges: nextEdges,
+      ...(meaningful ? { dirty: true, validation: runValidation(nextNodes, nextEdges, get().viewport) } : {}),
+      ...(selected && 'id' in selected ? { selectedNodeId: selected.id } : {}),
+      ...(removedSelected ? { selectedNodeId: null } : {}),
+    });
+  },
+
+  onEdgesChange(changes) {
+    const nextEdges = applyEdgeChanges(changes, get().edges);
+    const meaningful = changes.some((c) => c.type !== 'select');
+    set({
+      edges: nextEdges,
+      ...(meaningful ? { dirty: true, validation: runValidation(get().nodes, nextEdges, get().viewport) } : {}),
+    });
+  },
+
+  onConnect(connection) {
+    if (!connection.source || !connection.target || connection.source === connection.target) return;
+    const id = `e_${connection.source}_${connection.sourceHandle ?? 'out'}_${connection.target}_${Date.now().toString(36).slice(-4)}`;
+    const nextEdges = addEdge({ ...connection, id, type: 'smoothstep' }, get().edges);
+    set({
+      edges: nextEdges,
+      dirty: true,
+      validation: runValidation(get().nodes, nextEdges, get().viewport),
+    });
+  },
+
+  addPrimitiveNode(type, position) {
+    const nodes = get().nodes;
+    if (type === 'start' && nodes.some((n) => n.type === 'start')) {
+      return null;
+    }
+    const id = type === 'start' ? 'start' : type === 'condition_gate' ? nextNodeId(nodes, 'gate') : nextNodeId(nodes, 'end');
+    let data: Record<string, unknown>;
+    if (type === 'start') {
+      data = { label: '开始', fields: [{ name: 'input', label: '任务输入', required: true, defaultValue: '', multiline: false }] };
+    } else if (type === 'condition_gate') {
+      data = {
+        label: '条件门控',
+        rules: [{ id: 'branch_1', label: '分支 1', expression: '', operator: 'equals', value: '' }],
+        defaultLabel: '默认',
+      };
+    } else {
+      data = { label: '结束', outputTemplate: '' };
+    }
+    const node: FlowNode = { id, type, position, data };
+    const nextNodes = [...nodes, node];
+    set({
+      nodes: nextNodes,
+      selectedNodeId: id,
+      dirty: true,
+      validation: runValidation(nextNodes, get().edges, get().viewport),
+    });
+    return id;
+  },
+
+  addAgentNode(agent, position) {
+    const nodes = get().nodes;
+    const type: NodeType = agent.roleType === 'master' ? 'master_agent' : 'worker_agent';
+    const prefix = agent.roleType === 'master' ? 'master' : 'worker';
+    const id = nextNodeId(nodes, prefix);
+    const node: FlowNode = {
+      id,
+      type,
+      position,
+      data: {
+        label: agent.name,
+        agentId: agent.id,
+        overrides: {},
+        promptTemplate: '',
+      },
+    };
+    const nextNodes = [...nodes, node];
+    set({
+      nodes: nextNodes,
+      selectedNodeId: id,
+      dirty: true,
+      validation: runValidation(nextNodes, get().edges, get().viewport),
+    });
+    return id;
+  },
+
+  updateNodeData(nodeId, updater) {
+    const nextNodes = get().nodes.map((n) => (n.id === nodeId ? { ...n, data: updater(n.data) } : n));
+    // 若修改了条件门控的规则，同步移除指向已删除 handle 的边
+    const targetNode = nextNodes.find((n) => n.id === nodeId);
+    let nextEdges = get().edges;
+    if (targetNode?.type === 'condition_gate') {
+      const rules = Array.isArray(targetNode.data.rules) ? (targetNode.data.rules as { id: string }[]) : [];
+      const validHandles = new Set([...rules.map((r) => r.id), 'default']);
+      nextEdges = nextEdges.filter((e) => e.source !== nodeId || !e.sourceHandle || validHandles.has(e.sourceHandle));
+    }
+    set({
+      nodes: nextNodes,
+      edges: nextEdges,
+      dirty: true,
+      validation: runValidation(nextNodes, nextEdges, get().viewport),
+    });
+  },
+
+  deleteNode(nodeId) {
+    const nextNodes = get().nodes.filter((n) => n.id !== nodeId);
+    const nextEdges = get().edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+    set({
+      nodes: nextNodes,
+      edges: nextEdges,
+      selectedNodeId: get().selectedNodeId === nodeId ? null : get().selectedNodeId,
+      dirty: true,
+      validation: runValidation(nextNodes, nextEdges, get().viewport),
+    });
+  },
+
+  deleteEdge(edgeId) {
+    const nextEdges = get().edges.filter((e) => e.id !== edgeId);
+    set({
+      edges: nextEdges,
+      dirty: true,
+      validation: runValidation(get().nodes, nextEdges, get().viewport),
+    });
+  },
+
+  revalidate() {
+    set({ validation: runValidation(get().nodes, get().edges, get().viewport) });
+  },
+
+  getCurrentGraph() {
+    return flowToWorkflowGraph(get().nodes, get().edges, get().viewport);
+  },
+
+  async save() {
+    const s = get();
+    const graph = flowToWorkflowGraph(s.nodes, s.edges, s.viewport);
+    const name = s.name.trim() || '未命名工作流';
+    set({ saving: true });
+    try {
+      const wf = s.workflowId
+        ? await api.updateWorkflow(s.workflowId, { name, description: s.description, graph })
+        : await api.createWorkflow({ name, description: s.description, graph });
+      set({
+        workflowId: wf.id,
+        name: wf.name,
+        description: wf.description,
+        isPreset: wf.isPreset,
+        dirty: false,
+        saving: false,
+        validation: runValidation(s.nodes, s.edges, s.viewport),
+      });
+      await Promise.all([useAppDataStore.getState().reloadWorkflows(), useAppDataStore.getState().reloadAgents()]);
+      return wf;
+    } catch (e) {
+      set({ saving: false });
+      throw e;
+    }
+  },
+}));
