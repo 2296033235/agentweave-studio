@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { WorkflowGraph } from '@agentweave/shared';
 import { MOCK_PROVIDER_ID } from '../src/db/seed';
-import { sleep, type LlmAdapter, type LlmRequest } from '../src/engine/types';
+import { sleep, ToolError, type LlmAdapter, type LlmRequest } from '../src/engine/types';
 import { createAgent } from '../src/services/agents';
+import { updateSettings } from '../src/services/settings';
 import { createWorkflow } from '../src/services/workflows';
 import { HttpError } from '../src/util';
 import { makeTestEnv, type TestEnv } from './helpers';
@@ -327,5 +328,111 @@ describe('DAG 调度引擎核心场景', () => {
     expect(byId.get('w1')?.status).toBe('cancelled');
     expect(byId.get('w2')?.status).toBe('cancelled');
     expect(byId.get('end')?.status).toBe('cancelled');
+  });
+
+  it('7. API 瞬时失败自动指数退避重试并写入重试日志，ToolError 仍保持 fail-fast 不重试', async () => {
+    let calls = 0;
+    const adapter = makeAdapter(async (req) => {
+      calls++;
+      if (req.prompt === 'tool-err') {
+        throw new ToolError('路径越界');
+      }
+      if (calls === 1) {
+        throw new Error('429 Too Many Requests');
+      }
+      return '重试后成功输出';
+    });
+    const env = setup({ getAdapter: () => adapter });
+    updateSettings(env.ctx, { maxRetries: 1 });
+
+    const wf = createWorkflow(env.ctx, {
+      name: '自动重试测试',
+      description: '',
+      graph: {
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [
+          { id: 'start', type: 'start', position: { x: 0, y: 0 }, data: { label: '开始', fields: [{ name: 'mode', label: 'mode', required: false, defaultValue: 'ok', multiline: false }] } },
+          { id: 'w1', type: 'worker_agent', position: { x: 150, y: 0 }, data: { label: '重试节点', agentId: 'agent_quick', overrides: {}, promptTemplate: '{{start.mode}}' } },
+          { id: 'end', type: 'end', position: { x: 300, y: 0 }, data: { label: '结束', outputTemplate: '{{w1.output}}' } },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', target: 'w1' },
+          { id: 'e2', source: 'w1', target: 'end' },
+        ],
+      },
+    });
+
+    const { runId } = env.runManager.startRun(wf.id, { mode: 'retry-ok' });
+    const res = await env.runManager.waitForRun(runId);
+    expect(res?.status).toBe('completed');
+    expect(res?.finalOutput).toBe('重试后成功输出');
+    expect(calls).toBe(2);
+
+    const detail = env.runManager.getDetail(runId);
+    const w1 = detail.nodes.find((n) => n.nodeId === 'w1');
+    expect(w1?.stderrLog).toContain('[自动重试]');
+    expect(w1?.stderrLog).toContain('429 Too Many Requests');
+
+    // 验证 ToolError 不会被重试
+    const callsBefore = calls;
+    const { runId: failRunId } = env.runManager.startRun(wf.id, { mode: 'tool-err' });
+    const failRes = await env.runManager.waitForRun(failRunId);
+    expect(failRes?.status).toBe('failed');
+    expect(calls - callsBefore).toBe(1);
+  });
+
+  it('8. 单节点重跑调试：复用历史运行的上游输出，仅重跑目标节点且不触发下游', async () => {
+    const executedPrompts: string[] = [];
+    let w2Version = 1;
+    const adapter = makeAdapter(async (req) => {
+      executedPrompts.push(req.prompt);
+      if (req.prompt.startsWith('STEP1:')) return '上游稳定结论-A';
+      if (req.prompt.startsWith('STEP2:')) return `润色结果-V${w2Version}（基于：${req.prompt}）`;
+      return 'other';
+    });
+    const env = setup({ getAdapter: () => adapter });
+
+    const wf = createWorkflow(env.ctx, {
+      name: '单节点调试流水线',
+      description: '',
+      graph: {
+        viewport: { x: 0, y: 0, zoom: 1 },
+        nodes: [
+          { id: 'start', type: 'start', position: { x: 0, y: 0 }, data: { label: '开始', fields: [{ name: 'topic', label: '主题', required: false, defaultValue: 'AI', multiline: false }] } },
+          { id: 'w1', type: 'worker_agent', position: { x: 150, y: 0 }, data: { label: '上游采集', agentId: 'agent_quick', overrides: {}, promptTemplate: 'STEP1:{{start.topic}}' } },
+          { id: 'w2', type: 'worker_agent', position: { x: 300, y: 0 }, data: { label: '目标加工', agentId: 'agent_quick', overrides: {}, promptTemplate: 'STEP2:{{w1.output}}' } },
+          { id: 'end', type: 'end', position: { x: 450, y: 0 }, data: { label: '结束', outputTemplate: 'FINAL:{{w2.output}}' } },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', target: 'w1' },
+          { id: 'e2', source: 'w1', target: 'w2' },
+          { id: 'e3', source: 'w2', target: 'end' },
+        ],
+      },
+    });
+
+    // 首次完整运行
+    const { runId: fullRunId } = env.runManager.startRun(wf.id, { topic: 'AgentWeave' });
+    const fullRes = await env.runManager.waitForRun(fullRunId);
+    expect(fullRes?.status).toBe('completed');
+    expect(executedPrompts.length).toBe(2);
+
+    // 清空调用计数并更新 w2 版本，单节点重跑 w2
+    executedPrompts.length = 0;
+    w2Version = 2;
+    const dbg = env.runManager.startSingleNodeRun(wf.id, 'w2', { baseRunId: fullRunId });
+    expect(dbg.reusedFromRunId).toBe(fullRunId);
+    const dbgRes = await env.runManager.waitForRun(dbg.runId);
+    expect(dbgRes?.status).toBe('completed');
+    // 仅调用了 w2 一次，未重跑 w1
+    expect(executedPrompts).toEqual(['STEP2:上游稳定结论-A']);
+    expect(dbgRes?.finalOutput).toContain('润色结果-V2');
+
+    const dbgDetail = env.runManager.getDetail(dbg.runId);
+    const byId = new Map(dbgDetail.nodes.map((n) => [n.nodeId, n]));
+    expect(byId.get('w1')?.status).toBe('completed');
+    expect(byId.get('w1')?.outputText).toBe('上游稳定结论-A');
+    expect(byId.get('w2')?.status).toBe('completed');
+    expect(byId.get('w2')?.outputText).toContain('润色结果-V2');
   });
 });

@@ -18,15 +18,16 @@
 
 ## 核心特性
 
-- **极简 5 类画布节点原语**：`start`（动态运行参数）、`master_agent`（主控规划 / 路由 / 汇总）、`worker_agent`（专项执行）、`condition_gate`（多分支条件分流 + `default` 兜底）、`end`（Markdown 最终产物）。
+- **极简 5 类画布节点原语与高效编辑体验**：`start`（动态运行参数）、`master_agent`（主控规划 / 路由 / 汇总）、`worker_agent`（专项执行）、`condition_gate`（多分支条件分流 + `default` 兜底）、`end`（Markdown 最终产物）；内置**一键自动拓扑排版**、`Ctrl+Z`/`Ctrl+Y` 50 步撤销重做、**画布节点右键上下文菜单**、左右边框拖拽调宽，以及**单节点调试重跑**（自动复用上次运行的上游输出）。
+- **工作流脱敏导入导出（`.agentweave.json`）**：支持连同关联角色一键导出为 JSON 包（自动剥离 API Key 与本机私有提供方 ID），跨设备导入时智能匹配同类提供方并支持兜底回退提示。
 - **角色资产池与实时联动**：默认实时继承角色库参数，支持单节点逐字段局部覆写、一键重置继承与「解除联动」固化配置；删除正被工作流引用的 Agent 触发 `409 Conflict` 引用保护。
 - **自研纯确定性 DAG 并发引擎**：
   - Kahn 算法前后端共用静态校验（有向环路拦截、孤立节点检查、祖先变量合法性检查）；
   - 动态入度并发调度池（受 `max_concurrency` 控制，不粗糙按层阻塞）；
   - 条件分叉与菱形汇合跳过传播（单路跳过不阻塞汇合，全路跳过自动向下传播）；
-  - 单节点失败默认 fail-fast 熔断 + `AbortController` 实时取消 + SSE 流式推送。
-- **多模型与本机 CLI Agent 统一适配**：支持 OpenAI 兼容接口（自定义 Base URL + 一键拉取上游模型列表）、Google Gemini、本地 Ollama、开箱即用的 **Mock Provider**，以及 **本机 CLI Agent 自动扫描与一键接入**（Claude Code / Codex / Gemini CLI / OpenClaw / OpenCode / Aider / Antigravity CLI / 自定义 CLI），复用本机登录态、流式吐字并在 Trace 中提供终端 `resume` 接管命令。
-- **AW 平台统一工作目录与内置安全工具**：所有模型的 `fs_read` / `fs_write`（经 `path.resolve` + `path.relative` + `fs.realpath` 三重防穿越校验）以及本机 CLI Agent 产生的文件统一保存在全局 `workspace_root` 目录内；另内置 `web_search`（Tavily / Brave / 自定义 Webhook）与 `http_request`（仅 http/https、15s 超时、1MB 上限、正文截断）。
+  - 单节点失败默认 fail-fast 熔断，支持按需开启 **0–3 次指数退避自动重试**（`ToolError` 保持即时熔断）+ `AbortController` 实时取消 + SSE 流式推送。
+- **多模型与本机 CLI Agent 统一适配**：支持 OpenAI 兼容接口（自定义 Base URL + 一键拉取上游模型列表）、Google Gemini、本地 Ollama、开箱即用的 **Mock Provider**，以及 **本机 CLI Agent 自动扫描与一键接入**（Claude Code / Codex / Gemini CLI / OpenClaw / OpenCode / Aider / Antigravity CLI / 自定义 CLI），复用本机登录态、流式吐字，在 Trace 面板提供实时 `stderr` 终端日志与终端 `resume` 接管命令。
+- **AW 平台统一工作目录与内置安全工具**：所有模型的 `fs_read` / `fs_write`（经 `path.resolve` + `path.relative` + `fs.realpath` 三重防穿越校验）以及本机 CLI Agent 产生的文件统一保存在全局 `workspace_root` 目录内（桌面端支持原生系统文件夹选择框与一键打开目录）；另内置 `web_search`（Tavily / Brave / 自定义 Webhook）与 `http_request`（仅 http/https、15s 超时、1MB 上限、正文截断）。
 - **单文件本地持久化**：SQLite（`better-sqlite3` + Drizzle ORM），API Key 本地 AES-256-GCM 密文存储，接口仅返回脱敏掩码。
 
 ---

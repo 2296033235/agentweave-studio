@@ -130,6 +130,14 @@ ALTER TABLE model_providers_v2 RENAME TO model_providers;
 ALTER TABLE node_executions ADD COLUMN cli_session_json TEXT;
 `,
   },
+  {
+    version: 3,
+    name: 'retries_and_stderr_log',
+    sql: `
+ALTER TABLE app_settings ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE node_executions ADD COLUMN stderr_log TEXT NOT NULL DEFAULT '';
+`,
+  },
 ];
 
 export function runMigrations(sqlite: Database.Database): number[] {

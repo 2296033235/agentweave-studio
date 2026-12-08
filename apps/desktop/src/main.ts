@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, Menu, shell, type MenuItemConstructorOptions } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type MenuItemConstructorOptions } from 'electron';
 
 interface RunningServer {
   host: string;
@@ -33,6 +33,36 @@ if (!gotLock) {
 
 function getDataDir(): string {
   return path.join(app.getPath('userData'), 'data');
+}
+
+function registerDesktopIpc() {
+  ipcMain.handle('aw:pick-directory', async (_event, defaultPath?: unknown) => {
+    const opts: Electron.OpenDialogOptions = {
+      title: '选择 AgentWeave 统一工作目录',
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    if (typeof defaultPath === 'string' && defaultPath.trim()) {
+      const resolved = path.resolve(defaultPath.trim());
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+        opts.defaultPath = resolved;
+      }
+    }
+    const res = mainWindow ? await dialog.showOpenDialog(mainWindow, opts) : await dialog.showOpenDialog(opts);
+    if (res.canceled || res.filePaths.length === 0) return null;
+    return res.filePaths[0] ?? null;
+  });
+
+  ipcMain.handle('aw:open-path', async (_event, rawPath?: unknown) => {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) {
+      return { ok: false, error: '路径不能为空' };
+    }
+    const resolved = path.resolve(rawPath.trim());
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      return { ok: false, error: `目录不存在或不可访问：${resolved}` };
+    }
+    const errMsg = await shell.openPath(resolved);
+    return errMsg ? { ok: false, error: errMsg } : { ok: true };
+  });
 }
 
 function createAppMenu(serverUrl: string) {
@@ -139,6 +169,7 @@ function createMainWindow(serverUrl: string) {
     backgroundColor: '#f8fafc',
     show: false,
     webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -215,6 +246,7 @@ async function boot() {
 
 app.whenReady().then(() => {
   if (!gotLock) return;
+  registerDesktopIpc();
   void boot().catch((err: unknown) => {
     const message = err instanceof Error ? err.stack || err.message : String(err);
     dialog.showErrorBox('AgentWeave Studio 启动失败', message);

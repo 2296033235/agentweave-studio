@@ -12,6 +12,7 @@ asarUnpack:
   - node_modules/better-sqlite3/**
 files:
   - main.mjs
+  - preload.cjs
   - server.mjs
   - web/**/*
   - package.json

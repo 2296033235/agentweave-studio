@@ -66,7 +66,7 @@ await esbuild.build({
   logLevel: 'info',
 });
 
-// 5. 用 esbuild 编译 Electron 主进程 stage/main.mjs
+// 5. 用 esbuild 编译 Electron 主进程 stage/main.mjs 与沙箱预加载脚本 stage/preload.cjs
 console.log('> 编译 Electron 主进程 stage/main.mjs ...');
 await esbuild.build({
   entryPoints: [path.join(desktopDir, 'src/main.ts')],
@@ -76,6 +76,18 @@ await esbuild.build({
   target: 'node22',
   format: 'esm',
   external: ['electron', './server.mjs'],
+  logLevel: 'info',
+});
+
+console.log('> 编译 Electron 预加载脚本 stage/preload.cjs ...');
+await esbuild.build({
+  entryPoints: [path.join(desktopDir, 'src/preload.ts')],
+  outfile: path.join(stageDir, 'preload.cjs'),
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'cjs',
+  external: ['electron'],
   logLevel: 'info',
 });
 

@@ -53,6 +53,7 @@ export interface LlmRequest {
   defaultCliWorkspace: string;
   signal: AbortSignal;
   onToken(delta: string): void;
+  onLog?: (stream: 'stderr' | 'info', text: string) => void;
 }
 
 export interface LlmResult {

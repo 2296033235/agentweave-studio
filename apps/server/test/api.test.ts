@@ -210,4 +210,105 @@ describe('API 契约、脱敏、引用保护与开箱模板实测', () => {
       await new Promise<void>((resolve) => srv.close(() => resolve()));
     }
   });
+
+  it('8f. 工作流脱敏导出（绝不含 API Key）与跨环境导入自动角色映射及回退提示', async () => {
+    const { app } = setup();
+    const secretKey = 'sk-super-secret-export-check-999';
+
+    // 创建带真实密钥的提供方、引用它的角色与工作流
+    const pRes = await app.request('/api/providers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: '私有 DeepSeek',
+        type: 'openai_compatible',
+        baseUrl: 'https://api.example.invalid/v1',
+        apiKey: secretKey,
+        defaultModel: 'deepseek-chat',
+      }),
+    });
+    expect(pRes.status).toBe(201);
+    const { provider } = (await pRes.json()) as { provider: { id: string } };
+
+    const aRes = await app.request('/api/agents', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: '导出专用分析师',
+        roleType: 'worker',
+        providerId: provider.id,
+        modelName: 'deepseek-chat',
+        temperature: 0.4,
+        systemPrompt: '只输出精炼结论',
+        outputMode: 'text',
+        enabledTools: [],
+      }),
+    });
+    expect(aRes.status).toBe(201);
+    const { agent } = (await aRes.json()) as { agent: { id: string } };
+
+    const wRes = await app.request('/api/workflows', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: '待导出工作流',
+        description: '测试脱敏导出',
+        graph: {
+          viewport: { x: 0, y: 0, zoom: 1 },
+          nodes: [
+            { id: 'start', type: 'start', position: { x: 0, y: 0 }, data: { label: '开始', fields: [{ name: 'q', label: '问题', required: true, defaultValue: 'hi', multiline: false }] } },
+            { id: 'w1', type: 'worker_agent', position: { x: 200, y: 0 }, data: { label: '分析师', agentId: agent.id, overrides: { providerId: provider.id }, promptTemplate: '{{start.q}}' } },
+            { id: 'end', type: 'end', position: { x: 400, y: 0 }, data: { label: '结束', outputTemplate: '{{w1.output}}' } },
+          ],
+          edges: [
+            { id: 'e1', source: 'start', target: 'w1' },
+            { id: 'e2', source: 'w1', target: 'end' },
+          ],
+        },
+      }),
+    });
+    expect(wRes.status).toBe(201);
+    const { workflow } = (await wRes.json()) as { workflow: { id: string } };
+
+    // 1) 导出：严禁包含 API Key，且剥离节点局部 providerId
+    const expRes = await app.request(`/api/workflows/${workflow.id}/export`);
+    expect(expRes.status).toBe(200);
+    const expText = await expRes.text();
+    expect(expText).not.toContain(secretKey);
+    expect(expText).not.toContain(provider.id);
+    const bundle = JSON.parse(expText) as { schema: string; agents: { name: string }[] };
+    expect(bundle.schema).toBe('agentweave.workflow.v1');
+    expect(bundle.agents.map((a) => a.name)).toContain('导出专用分析师');
+
+    // 2) 删除原工作流、原角色、原提供方，模拟导入到一台没有 DeepSeek 的全新机器
+    await app.request(`/api/workflows/${workflow.id}`, { method: 'DELETE' });
+    await app.request(`/api/agents/${agent.id}`, { method: 'DELETE' });
+    await app.request(`/api/providers/${provider.id}`, { method: 'DELETE' });
+
+    const impRes = await app.request('/api/workflows/import', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: expText,
+    });
+    expect(impRes.status).toBe(201);
+    const impBody = (await impRes.json()) as {
+      workflow: { id: string; name: string; graph: unknown };
+      createdAgents: number;
+      reusedAgents: number;
+      warnings: string[];
+    };
+    expect(impBody.createdAgents).toBe(1);
+    expect(impBody.reusedAgents).toBe(0);
+    expect(impBody.warnings.length).toBeGreaterThan(0);
+    expect(impBody.warnings[0]).toContain('Mock');
+
+    // 导入后的图必须 100% 通过校验
+    const valRes = await app.request('/api/workflows/validate', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ graph: impBody.workflow.graph }),
+    });
+    const valBody = (await valRes.json()) as { valid: boolean };
+    expect(valBody.valid).toBe(true);
+  });
 });

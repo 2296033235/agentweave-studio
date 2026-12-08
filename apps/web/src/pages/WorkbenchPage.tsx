@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -8,20 +8,28 @@ import {
   ReactFlowProvider,
   useReactFlow,
 } from '@xyflow/react';
-import type { Agent, StartField, StartNodeData } from '@agentweave/shared';
+import type { Agent, AgentOverrides, StartField, StartNodeData } from '@agentweave/shared';
 import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
   Copy,
+  Download,
   FileOutput,
+  FolderOpen,
+  LayoutGrid,
   Play,
   Plus,
+  Redo2,
+  RotateCw,
   Save,
   Sliders,
   Square,
   Terminal,
   Trash2,
+  Undo2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
@@ -31,6 +39,7 @@ import { RunStatusBadge, formatDuration } from '../components/StatusBadge';
 import { decorateEdgesWithRun } from '../components/canvas/edgeStyles';
 import { CanvasRuntimeContext, FLOW_NODE_TYPES } from '../components/canvas/FlowNodes';
 import { NodeConfigPanel } from '../components/canvas/NodeConfigPanel';
+import { NodeContextMenu } from '../components/canvas/NodeContextMenu';
 import { NodeTracePanel } from '../components/canvas/NodeTracePanel';
 import { DRAG_MIME, PaletteSidebar, type DragPayload } from '../components/canvas/PaletteSidebar';
 import { RunInputModal } from '../components/canvas/RunInputModal';
@@ -38,23 +47,32 @@ import { useAppDataStore } from '../stores/appData';
 import { useEditorStore } from '../stores/editor';
 import { useRunStore } from '../stores/run';
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+}
+
 function WorkbenchInner() {
   const { id: routeId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
   const rf = useReactFlow();
 
-  const { agents, providers, workflows, loaded, reloadWorkflows } = useAppDataStore();
+  const { agents, providers, workflows, settings, loaded, reloadWorkflows, reloadAgents } = useAppDataStore();
   const editor = useEditorStore();
   const run = useRunStore();
 
   const [drawerTab, setDrawerTab] = useState<'config' | 'trace'>('config');
   const [issuesOpen, setIssuesOpen] = useState(false);
   const workspaceRowRef = useRef<HTMLDivElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
   const leftPanel = usePersistedPanelWidth('aw_workbench_left_width', 260, 200, 480);
   const rightPanel = usePersistedPanelWidth('aw_workbench_right_width', 384, 300, 720);
   const [runModalOpen, setRunModalOpen] = useState(false);
   const [runStarting, setRunStarting] = useState(false);
   const [runStartError, setRunStartError] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const showToast = useCallback((kind: 'ok' | 'err', text: string) => {
@@ -91,12 +109,27 @@ function WorkbenchInner() {
     if (editor.workflowId) editor.revalidate();
   }, [agents, providers]);
 
-  // 键盘 Ctrl+S 保存
+  // 键盘快捷键：Ctrl+S 保存、Ctrl+Z 撤销、Ctrl+Y / Ctrl+Shift+Z 重做
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const key = e.key.toLowerCase();
+      if (key === 's') {
         e.preventDefault();
         void handleSave();
+        return;
+      }
+      if (isEditableTarget(e.target)) return;
+      if (key === 'z' && !e.shiftKey) {
+        if (editor.undo()) {
+          e.preventDefault();
+          showToast('ok', '已撤销上一步画布操作');
+        }
+      } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+        if (editor.redo()) {
+          e.preventDefault();
+          showToast('ok', '已重做画布操作');
+        }
       }
     };
     window.addEventListener('keydown', onKey);
@@ -234,6 +267,106 @@ function WorkbenchInner() {
     }
   };
 
+  const handleAutoLayout = () => {
+    editor.autoLayout();
+    requestAnimationFrame(() => {
+      void rf.fitView({ padding: 0.2, duration: 260 });
+    });
+    showToast('ok', '已完成自动拓扑排版（可按 Ctrl+Z 撤销）');
+  };
+
+  const handleOpenWorkspaceDir = async () => {
+    try {
+      const configured = settings?.workspaceRoot.trim();
+      if (configured && window.agentweaveDesktop?.openPath) {
+        const res = await window.agentweaveDesktop.openPath(configured);
+        if (res.ok) {
+          showToast('ok', `已打开工作目录：${configured}`);
+          return;
+        }
+      }
+      const res = await api.openWorkspace();
+      showToast('ok', res.usingDefault ? `已打开 AW 默认工作目录：${res.path}` : `已打开工作目录：${res.path}`);
+    } catch (e) {
+      showToast('err', e instanceof Error ? e.message : '打开工作目录失败');
+    }
+  };
+
+  const handleExportWorkflow = async () => {
+    if (!editor.workflowId) return;
+    try {
+      if (editor.dirty) {
+        const saved = await handleSave();
+        if (!saved) return;
+      }
+      const bundle = await api.exportWorkflow(editor.workflowId);
+      const safeName = (bundle.workflow.name || 'workflow').replace(/[\\/:*?"<>|]+/g, '_');
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}.agentweave.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('ok', `已导出脱敏工作流包（含 ${bundle.agents.length} 个角色，不含任何 API Key）`);
+    } catch (e) {
+      showToast('err', e instanceof Error ? e.message : '导出工作流失败');
+    }
+  };
+
+  const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        showToast('err', '导入失败：所选文件不是合法的 JSON');
+        return;
+      }
+      const res = await api.importWorkflow(parsed);
+      await Promise.all([reloadWorkflows(), reloadAgents()]);
+      setImportWarnings(res.warnings);
+      run.clear();
+      navigate(`/workflows/${res.workflow.id}`);
+      showToast('ok', `已导入「${res.workflow.name}」（新建 ${res.createdAgents} 个角色，复用 ${res.reusedAgents} 个）`);
+    } catch (err) {
+      showToast('err', err instanceof ApiError ? err.message : err instanceof Error ? err.message : '导入工作流失败');
+    }
+  };
+
+  const handleDebugNode = async (nodeId: string) => {
+    if (!editor.workflowId) return;
+    if (activeRunStatus === 'running') {
+      showToast('err', '当前有运行正在执行，请等待完成或中止后再单节点调试');
+      return;
+    }
+    try {
+      let wfId = editor.workflowId;
+      if (editor.dirty) {
+        const saved = await handleSave();
+        if (!saved) return;
+        wfId = saved.id;
+      }
+      const baseRunId = run.workflowId === wfId && run.runId ? run.runId : undefined;
+      const res = await api.debugNode(wfId, nodeId, baseRunId ? { baseRunId } : {});
+      editor.setSelectedNodeId(nodeId);
+      setDrawerTab('trace');
+      run.attach(res.runId, wfId, { hydrateSnapshot: true });
+      showToast(
+        'ok',
+        res.reusedFromRunId ? '已启动单节点调试（已复用历史运行上游输出）' : '已启动单节点调试（使用默认开始输入）',
+      );
+    } catch (err) {
+      showToast('err', err instanceof ApiError ? err.message : err instanceof Error ? err.message : '启动单节点调试失败');
+    }
+  };
+
   const handleDrop = useCallback(
     (e: DragEvent) => {
       e.preventDefault();
@@ -295,8 +428,8 @@ function WorkbenchInner() {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* 顶栏 */}
-      <header className="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3">
+        <div className="flex min-w-0 items-center gap-1.5">
           <select
             aria-label="切换工作流"
             value={editor.workflowId ?? ''}
@@ -304,7 +437,7 @@ function WorkbenchInner() {
               const nextId = e.target.value;
               if (nextId) navigate(`/workflows/${nextId}`);
             }}
-            className="max-w-[200px] rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"
+            className="max-w-[175px] rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs font-medium text-slate-800 focus:border-indigo-500 focus:outline-none"
           >
             {workflows.map((w) => (
               <option key={w.id} value={w.id}>
@@ -320,41 +453,111 @@ function WorkbenchInner() {
             value={editor.name}
             onChange={(e) => editor.setName(e.target.value)}
             placeholder="工作流名称"
-            className="w-44 rounded-lg border border-transparent px-2 py-1 text-sm font-semibold text-slate-900 hover:border-slate-200 focus:border-indigo-500 focus:bg-white focus:outline-none"
+            className="w-36 rounded-lg border border-transparent px-2 py-1 text-sm font-semibold text-slate-900 hover:border-slate-200 focus:border-indigo-500 focus:bg-white focus:outline-none xl:w-44"
           />
 
           {editor.dirty && (
-            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">未保存</span>
+            <span className="shrink-0 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-medium text-amber-800">未保存</span>
           )}
 
           <button
             type="button"
             onClick={handleCreateWorkflow}
             title="新建空白工作流"
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
+            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-xs text-slate-600 hover:bg-slate-50"
           >
             <Plus className="h-3.5 w-3.5" />
-            新建
+            <span className="hidden xl:inline">新建</span>
           </button>
           <button
             type="button"
             onClick={handleDuplicateWorkflow}
             title="复制当前工作流"
-            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
+            className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800"
           >
             <Copy className="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
+            onClick={() => void handleExportWorkflow()}
+            title="导出工作流 JSON（已自动脱敏，不含 API Key）"
+            className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-indigo-700"
+          >
+            <Download className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            title="导入工作流 JSON 文件（.agentweave.json）"
+            className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-50 hover:text-indigo-700"
+          >
+            <Upload className="h-3.5 w-3.5" />
+          </button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".json,.agentweave.json,application/json"
+            onChange={(e) => void handleImportFile(e)}
+            className="hidden"
+          />
+          <button
+            type="button"
             onClick={handleDeleteWorkflow}
             title="删除当前工作流"
-            className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
+            className="shrink-0 rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {/* 画布效率工具：撤销 / 重做 / 自动排版 / 打开工作目录 */}
+          <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50/70 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (editor.undo()) showToast('ok', '已撤销上一步画布操作');
+              }}
+              disabled={editor.past.length === 0}
+              title="撤销 (Ctrl+Z)"
+              aria-label="撤销"
+              className="rounded-md p-1 text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (editor.redo()) showToast('ok', '已重做画布操作');
+              }}
+              disabled={editor.future.length === 0}
+              title="重做 (Ctrl+Y)"
+              aria-label="重做"
+              className="rounded-md p-1 text-slate-600 hover:bg-white hover:text-slate-900 disabled:opacity-35"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+            <div className="mx-0.5 h-3.5 w-px bg-slate-200" />
+            <button
+              type="button"
+              onClick={handleAutoLayout}
+              title="一键自动拓扑排版"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-600 hover:bg-white hover:text-indigo-700"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">自动排版</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleOpenWorkspaceDir()}
+              title={`打开工作目录：${settings?.workspaceRoot || 'AW 默认工作目录'}`}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium text-slate-600 hover:bg-white hover:text-teal-700"
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span className="hidden 2xl:inline">工作目录</span>
+            </button>
+          </div>
+
           {/* 校验状态徽章 */}
           <div className="relative">
             <button
@@ -475,6 +678,29 @@ function WorkbenchInner() {
         </div>
       </header>
 
+      {/* 导入提示横幅 */}
+      {importWarnings.length > 0 && (
+        <div className="flex items-start justify-between gap-3 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-900">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <div className="space-y-0.5">
+              <div className="font-semibold">导入工作流已完成，以下提供方映射提示供留意：</div>
+              {importWarnings.map((w, i) => (
+                <div key={i}>• {w}</div>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setImportWarnings([])}
+            aria-label="关闭导入提示"
+            className="rounded p-0.5 text-amber-700 hover:bg-amber-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* 运行失败错误横幅 */}
       {activeRunStatus === 'failed' && run.error && (
         <div className="flex items-center justify-between border-b border-rose-200 bg-rose-50 px-4 py-2 text-xs text-rose-800">
@@ -530,11 +756,22 @@ function WorkbenchInner() {
               onNodesChange={editor.onNodesChange}
               onEdgesChange={editor.onEdgesChange}
               onConnect={editor.onConnect}
+              onNodeDragStart={() => editor.pushHistory()}
               onNodeClick={(_e, node) => {
+                setContextMenu(null);
                 editor.setSelectedNodeId(node.id);
                 if (activeRunStatus) setDrawerTab('trace');
               }}
-              onPaneClick={() => editor.setSelectedNodeId(null)}
+              onNodeContextMenu={(e, node) => {
+                e.preventDefault();
+                editor.setSelectedNodeId(node.id);
+                setContextMenu({ nodeId: node.id, x: e.clientX, y: e.clientY });
+              }}
+              onPaneClick={() => {
+                setContextMenu(null);
+                editor.setSelectedNodeId(null);
+              }}
+              onMoveStart={() => setContextMenu(null)}
               onMoveEnd={(_e, vp) => editor.setViewport(vp)}
               fitView
               fitViewOptions={{ padding: 0.2 }}
@@ -630,11 +867,27 @@ function WorkbenchInner() {
                   onDeleteNode={() => editor.deleteNode(selectedNode.id)}
                 />
               ) : (
-                <NodeTracePanel
-                  nodeId={selectedNode.id}
-                  nodeLabel={String(selectedNode.data.label ?? selectedNode.id)}
-                  run={activeNodeRuns[selectedNode.id]}
-                />
+                <div className="space-y-3">
+                  {selectedNode.type !== 'start' && (
+                    <div className="flex items-center justify-between rounded-lg border border-indigo-100 bg-indigo-50/50 px-3 py-2">
+                      <span className="text-[11px] text-indigo-900">快速调试此节点（复用上次上游输出）</span>
+                      <button
+                        type="button"
+                        disabled={activeRunStatus === 'running'}
+                        onClick={() => void handleDebugNode(selectedNode.id)}
+                        className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-700 disabled:opacity-45"
+                      >
+                        <RotateCw className="h-3 w-3" />
+                        单节点重跑
+                      </button>
+                    </div>
+                  )}
+                  <NodeTracePanel
+                    nodeId={selectedNode.id}
+                    nodeLabel={String(selectedNode.data.label ?? selectedNode.id)}
+                    run={activeNodeRuns[selectedNode.id]}
+                  />
+                </div>
               )
             ) : (
               <div className="space-y-4">
@@ -700,6 +953,61 @@ function WorkbenchInner() {
         markdown={run.finalOutput}
         onClose={() => run.setShowOutputModal(false)}
       />
+
+      {contextMenu &&
+        (() => {
+          const ctxNode = editor.nodes.find((n) => n.id === contextMenu.nodeId);
+          if (!ctxNode) return null;
+          const edgeCount = editor.edges.filter((e) => e.source === ctxNode.id || e.target === ctxNode.id).length;
+          const isAgent = ctxNode.type === 'master_agent' || ctxNode.type === 'worker_agent';
+          const agentId = isAgent && typeof ctxNode.data.agentId === 'string' ? ctxNode.data.agentId : null;
+          const linkedAgent = agentId ? agentsById.get(agentId) : undefined;
+          const overrides = (isAgent ? (ctxNode.data.overrides as AgentOverrides | undefined) : undefined) ?? {};
+          const hasOverrides = Object.keys(overrides).length > 0;
+          return (
+            <NodeContextMenu
+              x={contextMenu.x}
+              y={contextMenu.y}
+              node={ctxNode}
+              edgeCount={edgeCount}
+              isLinkedAgent={Boolean(linkedAgent)}
+              hasOverrides={hasOverrides}
+              isRunning={activeRunStatus === 'running'}
+              onClose={() => setContextMenu(null)}
+              onEdit={() => {
+                editor.setSelectedNodeId(ctxNode.id);
+                setDrawerTab('config');
+              }}
+              onInspectTrace={() => {
+                editor.setSelectedNodeId(ctxNode.id);
+                setDrawerTab('trace');
+              }}
+              onDebugNode={() => void handleDebugNode(ctxNode.id)}
+              onDuplicate={() => {
+                const newId = editor.duplicateNode(ctxNode.id);
+                if (newId) showToast('ok', '已复制节点');
+              }}
+              onResetOverrides={() => {
+                editor.resetNodeOverrides(ctxNode.id);
+                showToast('ok', '已重置为继承角色库配置');
+              }}
+              onDetach={() => {
+                if (linkedAgent) {
+                  editor.detachNode(ctxNode.id, linkedAgent);
+                  showToast('ok', '已解除与角色库的联动，转为独立配置');
+                }
+              }}
+              onDisconnectEdges={() => {
+                const removed = editor.disconnectNodeEdges(ctxNode.id);
+                if (removed > 0) showToast('ok', `已断开 ${removed} 条连线`);
+              }}
+              onDelete={() => {
+                editor.deleteNode(ctxNode.id);
+                showToast('ok', '已删除节点（可按 Ctrl+Z 撤销）');
+              }}
+            />
+          );
+        })()}
     </div>
   );
 }

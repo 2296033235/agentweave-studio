@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { AlertCircle, Check, ChevronRight, Copy, Cpu, FileText, FolderOpen, Terminal, Wrench } from 'lucide-react';
+import { AlertCircle, Check, ChevronRight, Copy, Cpu, ExternalLink, FileText, FolderOpen, Terminal, Wrench } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { api } from '../../api';
 import type { NodeRunView } from '../../stores/run';
 import { NODE_STATUS_META, NodeStatusIcon, formatDuration } from '../StatusBadge';
 
@@ -12,13 +13,25 @@ interface NodeTracePanelProps {
 }
 
 export function NodeTracePanel({ nodeId, nodeLabel, run }: NodeTracePanelProps) {
-  const [copiedKey, setCopiedKey] = useState<'cwd' | 'resume' | null>(null);
+  const [copiedKey, setCopiedKey] = useState<'cwd' | 'resume' | 'stderr' | null>(null);
 
-  const copyText = async (key: 'cwd' | 'resume', text: string) => {
+  const copyText = async (key: 'cwd' | 'resume' | 'stderr', text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1800);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const openCliDir = async (cwd: string) => {
+    try {
+      if (window.agentweaveDesktop?.openPath) {
+        await window.agentweaveDesktop.openPath(cwd);
+        return;
+      }
+      await api.openWorkspace();
     } catch {
       /* ignore */
     }
@@ -97,14 +110,24 @@ export function NodeTracePanel({ nodeId, nodeLabel, run }: NodeTracePanelProps) 
                 <FolderOpen className="h-3 w-3 text-slate-500" />
                 产出工作目录
               </span>
-              <button
-                type="button"
-                onClick={() => void copyText('cwd', run.cliSession!.cwd)}
-                className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-700 hover:underline"
-              >
-                {copiedKey === 'cwd' ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
-                {copiedKey === 'cwd' ? '已复制路径' : '复制路径'}
-              </button>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => void openCliDir(run.cliSession!.cwd)}
+                  className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-700 hover:underline"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  打开目录
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void copyText('cwd', run.cliSession!.cwd)}
+                  className="inline-flex items-center gap-1 text-[10px] font-medium text-indigo-700 hover:underline"
+                >
+                  {copiedKey === 'cwd' ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                  {copiedKey === 'cwd' ? '已复制路径' : '复制路径'}
+                </button>
+              </div>
             </div>
             <div className="break-all rounded border border-indigo-100 bg-white px-2 py-1 font-mono text-[10px] text-slate-700">
               {run.cliSession.cwd}
@@ -130,6 +153,39 @@ export function NodeTracePanel({ nodeId, nodeLabel, run }: NodeTracePanelProps) 
             </div>
           )}
         </div>
+      )}
+
+      {/* CLI / 执行实时日志（stderr 与自动重试日志） */}
+      {run.stderrLog && (
+        <details open className="group rounded-lg border border-slate-800 bg-slate-950 text-slate-200">
+          <summary className="flex cursor-pointer list-none items-center justify-between px-3 py-2 text-xs font-medium text-slate-200 hover:bg-slate-900">
+            <span className="flex items-center gap-1.5">
+              <Terminal className="h-3.5 w-3.5 text-emerald-400" />
+              CLI / 执行实时日志
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                {run.stderrLog.length} 字符
+              </span>
+            </span>
+            <span className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void copyText('stderr', run.stderrLog);
+                }}
+                className="inline-flex items-center gap-1 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300 hover:bg-slate-700"
+              >
+                {copiedKey === 'stderr' ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                {copiedKey === 'stderr' ? '已复制' : '复制'}
+              </button>
+              <ChevronRight className="h-3.5 w-3.5 text-slate-400 transition group-open:rotate-90" />
+            </span>
+          </summary>
+          <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words border-t border-slate-800 p-3 font-mono text-[11px] leading-relaxed text-emerald-200/95">
+            {run.stderrLog}
+          </pre>
+        </details>
       )}
 
       {/* Agent 运行快照（脱敏不可变） */}

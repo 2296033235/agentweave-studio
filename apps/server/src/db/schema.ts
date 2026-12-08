@@ -71,6 +71,7 @@ export const nodeExecutions = sqliteTable('node_executions', {
   outputJson: text('output_json'),
   toolCallsJson: text('tool_calls_json').notNull().default('[]'),
   cliSessionJson: text('cli_session_json'),
+  stderrLog: text('stderr_log').notNull().default(''),
   promptTokens: integer('prompt_tokens').notNull().default(0),
   completionTokens: integer('completion_tokens').notNull().default(0),
   durationMs: integer('duration_ms'),
@@ -88,6 +89,7 @@ export const appSettings = sqliteTable('app_settings', {
   maxConcurrency: integer('max_concurrency').notNull().default(4),
   nodeTimeoutMs: integer('node_timeout_ms').notNull().default(120000),
   maxToolSteps: integer('max_tool_steps').notNull().default(5),
+  maxRetries: integer('max_retries').notNull().default(0),
   updatedAt: text('updated_at').notNull(),
 });
 

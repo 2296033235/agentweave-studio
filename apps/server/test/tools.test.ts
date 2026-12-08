@@ -23,6 +23,7 @@ function makeToolCtx(workspaceRoot: string): ToolExecContext {
       maxConcurrency: 4,
       nodeTimeoutMs: 120000,
       maxToolSteps: 5,
+      maxRetries: 0,
     },
     providerType: 'mock',
     signal: new AbortController().signal,

@@ -643,6 +643,8 @@ export class LocalCliAdapter implements LlmAdapter {
     const stderrChunks: string[] = [];
     let lineBuf = '';
 
+    req.onLog?.('info', `[CLI] 启动 ${path.basename(executablePath)}（工作目录：${cwd}）\n`);
+
     await new Promise<void>((resolve, reject) => {
       let child: ChildProcess;
       try {
@@ -684,7 +686,11 @@ export class LocalCliAdapter implements LlmAdapter {
       });
 
       child.stderr?.on('data', (chunk: Buffer) => {
-        if (stderrChunks.length < 32) stderrChunks.push(chunk.toString('utf8'));
+        const str = chunk.toString('utf8');
+        if (stderrChunks.length < 32) stderrChunks.push(str);
+        if (str && !req.signal.aborted) {
+          req.onLog?.('stderr', str);
+        }
       });
 
       child.on('error', (err) => {

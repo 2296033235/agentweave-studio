@@ -20,6 +20,7 @@ export interface NodeRunView {
   outputJson: unknown;
   toolCalls: ToolCallTrace[];
   cliSession?: CliSessionInfo | null;
+  stderrLog: string;
   agentSnapshot: AgentSnapshot | null;
   promptTokens: number;
   completionTokens: number;
@@ -36,6 +37,7 @@ function emptyNodeView(nodeId: string): NodeRunView {
     outputText: '',
     outputJson: null,
     toolCalls: [],
+    stderrLog: '',
     agentSnapshot: null,
     promptTokens: 0,
     completionTokens: 0,
@@ -57,6 +59,7 @@ function nodeExecutionToView(n: NodeExecution): NodeRunView {
     outputJson: n.outputJson,
     toolCalls: n.toolCalls,
     cliSession: n.cliSession ?? null,
+    stderrLog: n.stderrLog ?? '',
     agentSnapshot: n.agentSnapshot,
     promptTokens: n.promptTokens,
     completionTokens: n.completionTokens,
@@ -80,7 +83,7 @@ interface RunState {
 
   applyEvent: (ev: RunEvent) => void;
   loadSnapshot: (detail: RunDetail) => void;
-  attach: (runId: string, workflowId?: string | null) => void;
+  attach: (runId: string, workflowId?: string | null, opts?: { hydrateSnapshot?: boolean }) => void;
   detach: () => void;
   clear: () => void;
   setShowOutputModal: (open: boolean) => void;
@@ -112,9 +115,12 @@ export const useRunStore = create<RunState>((set, get) => ({
     set((state) => {
       switch (ev.type) {
         case 'run:start': {
-          // 收到 run:start 时重置状态，确保 SSE 重连回放不会重复追加内容
+          // 收到 run:start 时初始化节点状态；若为单节点调试预加载的历史复用节点则保留
           const nodes: Record<string, NodeRunView> = {};
-          for (const id of ev.nodeIds) nodes[id] = emptyNodeView(id);
+          for (const id of ev.nodeIds) {
+            const existing = state.runId === ev.runId ? state.nodes[id] : undefined;
+            nodes[id] = existing && (existing.status === 'completed' || existing.status === 'skipped') ? existing : emptyNodeView(id);
+          }
           return {
             ...state,
             runId: ev.runId,
@@ -140,6 +146,7 @@ export const useRunStore = create<RunState>((set, get) => ({
                 resolvedPrompt: ev.resolvedPrompt,
                 agentSnapshot: ev.agentSnapshot,
                 outputText: '',
+                stderrLog: '',
                 toolCalls: [],
                 errorMessage: null,
               },
@@ -155,6 +162,19 @@ export const useRunStore = create<RunState>((set, get) => ({
               [ev.nodeId]: {
                 ...prev,
                 outputText: prev.outputText + ev.delta,
+              },
+            },
+          };
+        }
+        case 'node:log': {
+          const prev = state.nodes[ev.nodeId] ?? emptyNodeView(ev.nodeId);
+          return {
+            ...state,
+            nodes: {
+              ...state.nodes,
+              [ev.nodeId]: {
+                ...prev,
+                stderrLog: prev.stderrLog + ev.text,
               },
             },
           };
@@ -269,7 +289,7 @@ export const useRunStore = create<RunState>((set, get) => ({
     });
   },
 
-  attach(runId, workflowId = null) {
+  attach(runId, workflowId = null, opts) {
     closeSource();
     set({
       runId,
@@ -283,6 +303,28 @@ export const useRunStore = create<RunState>((set, get) => ({
       completionTokens: 0,
       showOutputModal: false,
     });
+
+    // 单节点调试时并发拉取快照，将复用的历史节点状态补全到画布（仅填充当前仍为 pending 或尚未加载的节点）
+    if (opts?.hydrateSnapshot) {
+      void api
+        .getRun(runId)
+        .then((detail) => {
+          set((state) => {
+            if (state.runId !== runId) return state;
+            const merged = { ...state.nodes };
+            for (const n of detail.nodes) {
+              const cur = merged[n.nodeId];
+              if (!cur || cur.status === 'pending') {
+                if (n.status === 'completed' || n.status === 'skipped') {
+                  merged[n.nodeId] = nodeExecutionToView(n);
+                }
+              }
+            }
+            return { ...state, nodes: merged };
+          });
+        })
+        .catch(() => undefined);
+    }
 
     const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/stream`);
     activeSource = es;

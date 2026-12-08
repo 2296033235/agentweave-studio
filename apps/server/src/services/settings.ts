@@ -16,6 +16,7 @@ export interface EffectiveSettings {
   maxConcurrency: number;
   nodeTimeoutMs: number;
   maxToolSteps: number;
+  maxRetries: number;
 }
 
 function ensureRow(ctx: AppContext) {
@@ -37,6 +38,7 @@ export function getEffectiveSettings(ctx: AppContext): EffectiveSettings {
     maxConcurrency: row.maxConcurrency,
     nodeTimeoutMs: row.nodeTimeoutMs,
     maxToolSteps: row.maxToolSteps,
+    maxRetries: row.maxRetries,
   };
 }
 
@@ -51,6 +53,7 @@ export function getPublicSettings(ctx: AppContext): AppSettingsPublic {
     maxConcurrency: s.maxConcurrency,
     nodeTimeoutMs: s.nodeTimeoutMs,
     maxToolSteps: s.maxToolSteps,
+    maxRetries: s.maxRetries,
   };
 }
 
@@ -91,6 +94,7 @@ export function updateSettings(ctx: AppContext, input: SettingsInput): AppSettin
       ...(input.maxConcurrency !== undefined ? { maxConcurrency: input.maxConcurrency } : {}),
       ...(input.nodeTimeoutMs !== undefined ? { nodeTimeoutMs: input.nodeTimeoutMs } : {}),
       ...(input.maxToolSteps !== undefined ? { maxToolSteps: input.maxToolSteps } : {}),
+      ...(input.maxRetries !== undefined ? { maxRetries: input.maxRetries } : {}),
       updatedAt: nowIso(),
     })
     .where(eq(appSettings.id, 1))

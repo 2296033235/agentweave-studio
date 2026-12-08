@@ -85,6 +85,7 @@ let input = '';
 process.stdin.setEncoding('utf8');
 for await (const chunk of process.stdin) input += chunk;
 fs.writeFileSync('cli-artifact.txt', 'FROM_CLI:' + input.trim(), 'utf8');
+process.stderr.write('CLI_DIAG:step-1-complete\\n');
 process.stdout.write('CLI_REPLY:' + input.trim());
 `,
       'utf8',
@@ -148,6 +149,8 @@ process.stdout.write('CLI_REPLY:' + input.trim());
     const w1 = detail.nodes.find((n) => n.nodeId === 'w1');
     expect(w1?.cliSession?.cwd).toBe(path.resolve(workspace));
     expect(w1?.cliSession?.usingDefaultWorkspace).toBe(false);
+    expect(w1?.stderrLog).toContain('[CLI]');
+    expect(w1?.stderrLog).toContain('CLI_DIAG:step-1-complete');
 
     // 验证 CLI 确实把文件写在了 AW 统一工作目录内
     const written = await fs.readFile(path.join(workspace, 'cli-artifact.txt'), 'utf8');

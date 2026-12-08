@@ -384,6 +384,8 @@ export const SettingsInputSchema = z.object({
   maxConcurrency: z.number().int().min(1).max(32).optional(),
   nodeTimeoutMs: z.number().int().min(1000).max(3_600_000).optional(),
   maxToolSteps: z.number().int().min(1).max(50).optional(),
+  /** 单节点失败自动退避重试次数（0 表示不重试，默认 fail-fast） */
+  maxRetries: z.number().int().min(0).max(3).optional(),
 });
 export type SettingsInput = z.infer<typeof SettingsInputSchema>;
 
@@ -396,15 +398,69 @@ export interface AppSettingsPublic {
   maxConcurrency: number;
   nodeTimeoutMs: number;
   maxToolSteps: number;
+  maxRetries: number;
 }
 
 /* ------------------------------------------------------------------ */
-/* 运行                                                                 */
+/* 工作流脱敏导出 / 导入包                                               */
+/* ------------------------------------------------------------------ */
+
+export const ExportedAgentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().trim().min(1).max(80),
+  roleType: AgentRoleTypeSchema,
+  description: z.string().max(2000).default(''),
+  avatarColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default('#6366f1'),
+  modelName: z.string().max(200).default(''),
+  temperature: z.number().min(0).max(2).default(0.7),
+  systemPrompt: z.string().max(50000).default(''),
+  outputMode: OutputModeSchema.default('text'),
+  outputSchemaJson: OutputSchemaJsonSchema.default(''),
+  enabledTools: z.array(ToolNameSchema).default([]),
+  /** 仅用于导入时匹配本机同类提供方，不含任何 API Key 或本地密钥 */
+  providerHint: z
+    .object({
+      type: ProviderTypeSchema,
+      name: z.string().max(120).default(''),
+      defaultModel: z.string().max(200).default(''),
+      cliPreset: CliPresetIdSchema.or(z.literal('')).default(''),
+    })
+    .optional(),
+});
+export type ExportedAgent = z.infer<typeof ExportedAgentSchema>;
+
+export const WorkflowExportBundleSchema = z.object({
+  schema: z.literal('agentweave.workflow.v1'),
+  exportedAt: z.string(),
+  workflow: z.object({
+    name: z.string().trim().min(1).max(120),
+    description: z.string().max(2000).default(''),
+    graph: WorkflowGraphSchema,
+  }),
+  agents: z.array(ExportedAgentSchema).max(200).default([]),
+});
+export type WorkflowExportBundle = z.infer<typeof WorkflowExportBundleSchema>;
+
+export interface WorkflowImportResult {
+  workflow: Workflow;
+  createdAgents: number;
+  reusedAgents: number;
+  warnings: string[];
+}
+
+/* ------------------------------------------------------------------ */
+/* 运行与单节点调试                                                     */
 /* ------------------------------------------------------------------ */
 
 export const RunInputSchema = z.object({
   input: z.record(z.string(), z.string().max(100000)).default({}),
 });
+
+export const DebugNodeInputSchema = z.object({
+  baseRunId: z.string().optional(),
+  input: z.record(z.string(), z.string().max(100000)).optional(),
+});
+export type DebugNodeInput = z.input<typeof DebugNodeInputSchema>;
 
 export interface ToolCallTrace {
   id: string;
@@ -445,6 +501,7 @@ export interface NodeExecution {
   outputJson: unknown;
   toolCalls: ToolCallTrace[];
   cliSession?: CliSessionInfo | null;
+  stderrLog?: string;
   promptTokens: number;
   completionTokens: number;
   durationMs: number | null;
@@ -488,6 +545,7 @@ export type RunEvent =
       agentSnapshot: AgentSnapshot | null;
     }
   | { type: 'node:token'; runId: string; ts: string; nodeId: string; delta: string }
+  | { type: 'node:log'; runId: string; ts: string; nodeId: string; stream: 'stderr' | 'info'; text: string }
   | { type: 'node:tool_call'; runId: string; ts: string; nodeId: string; call: ToolCallTrace }
   | { type: 'node:tool_result'; runId: string; ts: string; nodeId: string; call: ToolCallTrace }
   | {
@@ -517,6 +575,7 @@ export const RUN_EVENT_TYPES: RunEventType[] = [
   'run:start',
   'node:start',
   'node:token',
+  'node:log',
   'node:tool_call',
   'node:tool_result',
   'node:complete',

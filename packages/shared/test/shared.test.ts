@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  autoLayoutGraph,
   evaluateConditionRules,
   extractJsonFromText,
   extractTemplateRefs,
@@ -186,5 +187,39 @@ describe('角色继承与局部覆写合并', () => {
     expect(d.agentId).toBeNull();
     const r = mergeAgentConfig(null, d, 'worker');
     expect(r.ok && r.config).toMatchObject({ modelName: 'm-2', providerId: 'p1', enabledTools: ['web_search'] });
+  });
+});
+
+describe('DAG 自动拓扑排版', () => {
+  it('按最长路径分层并将并行节点垂直分开、end 推至最末列', () => {
+    const pos = autoLayoutGraph(
+      [
+        { id: 'start', type: 'start', position: { x: 500, y: 500 } },
+        { id: 'w1', type: 'worker_agent', position: { x: 0, y: 10 } },
+        { id: 'w2', type: 'worker_agent', position: { x: 0, y: 20 } },
+        { id: 'merge', type: 'master_agent', position: { x: 0, y: 0 } },
+        { id: 'end', type: 'end', position: { x: 0, y: 0 } },
+      ],
+      [
+        { id: 'e1', source: 'start', target: 'w1' },
+        { id: 'e2', source: 'start', target: 'w2' },
+        { id: 'e3', source: 'w1', target: 'merge' },
+        { id: 'e4', source: 'w2', target: 'merge' },
+        { id: 'e5', source: 'merge', target: 'end' },
+      ],
+    );
+    const pStart = pos.get('start')!;
+    const pW1 = pos.get('w1')!;
+    const pW2 = pos.get('w2')!;
+    const pMerge = pos.get('merge')!;
+    const pEnd = pos.get('end')!;
+    expect(pStart.x).toBeLessThan(pW1.x);
+    expect(pW1.x).toBe(pW2.x);
+    expect(pW1.y).not.toBe(pW2.y);
+    expect(pMerge.x).toBeGreaterThan(pW1.x);
+    expect(pEnd.x).toBeGreaterThan(pMerge.x);
+    for (const p of pos.values()) {
+      expect(p.y).toBeGreaterThanOrEqual(40);
+    }
   });
 });

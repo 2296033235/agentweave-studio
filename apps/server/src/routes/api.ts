@@ -1,8 +1,12 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Hono, type Context } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import {
   AgentInputSchema,
+  DebugNodeInputSchema,
   formatZodError,
   ProviderInputSchema,
   ProviderModelsInputSchema,
@@ -10,6 +14,7 @@ import {
   RunInputSchema,
   SettingsInputSchema,
   TOOL_META,
+  WorkflowExportBundleSchema,
   WorkflowGraphSchema,
   WorkflowInputSchema,
   type RunEvent,
@@ -21,8 +26,18 @@ import type { RunManager } from '../engine/run-manager';
 import { cloneAgent, createAgent, deleteAgent, getAgentOrThrow, listAgents, updateAgent } from '../services/agents';
 import { createProvider, deleteProvider, getProviderSecretConfig, listProviders, updateProvider } from '../services/providers';
 import { deleteRun, listRuns } from '../services/runs';
-import { checkWorkspaceRoot, getPublicSettings, updateSettings } from '../services/settings';
-import { createWorkflow, deleteWorkflow, duplicateWorkflow, getWorkflow, listWorkflows, updateWorkflow, validateGraphWithDb } from '../services/workflows';
+import { checkWorkspaceRoot, getEffectiveSettings, getPublicSettings, updateSettings } from '../services/settings';
+import {
+  createWorkflow,
+  deleteWorkflow,
+  duplicateWorkflow,
+  exportWorkflowBundle,
+  getWorkflow,
+  importWorkflowBundle,
+  listWorkflows,
+  updateWorkflow,
+  validateGraphWithDb,
+} from '../services/workflows';
 import { HttpError, nowIso } from '../util';
 
 async function parseJson<T extends z.ZodType>(c: Context, schema: T): Promise<z.output<T>> {
@@ -168,9 +183,26 @@ export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
     return c.json(validateGraphWithDb(ctx, graph));
   });
 
+  api.get('/workflows/:id/export', (c) => {
+    const bundle = exportWorkflowBundle(ctx, c.req.param('id'));
+    return c.json(bundle);
+  });
+
+  api.post('/workflows/import', async (c) => {
+    const bundle = await parseJson(c, WorkflowExportBundleSchema);
+    const result = importWorkflowBundle(ctx, bundle);
+    return c.json(result, 201);
+  });
+
   api.post('/workflows/:id/runs', async (c) => {
     const body = await parseJson(c, RunInputSchema);
     const res = runManager.startRun(c.req.param('id'), body.input);
+    return c.json(res, 201);
+  });
+
+  api.post('/workflows/:id/nodes/:nodeId/debug', async (c) => {
+    const body = await parseJson(c, DebugNodeInputSchema);
+    const res = runManager.startSingleNodeRun(c.req.param('id'), c.req.param('nodeId'), body);
     return c.json(res, 201);
   });
 
@@ -305,6 +337,36 @@ export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
   api.post('/settings/check-workspace', async (c) => {
     const { path: targetPath } = await parseJson(c, CheckWorkspaceBodySchema);
     return c.json(checkWorkspaceRoot(targetPath));
+  });
+
+  api.post('/settings/open-workspace', (c) => {
+    const settings = getEffectiveSettings(ctx);
+    const configured = settings.workspaceRoot.trim();
+    let targetDir: string;
+    let usingDefault = false;
+
+    if (configured) {
+      targetDir = path.resolve(configured);
+      if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+        throw new HttpError(400, `工作目录不存在或不是有效文件夹：${targetDir}`);
+      }
+    } else {
+      targetDir = path.resolve(path.join(ctx.config.dataDir, 'cli-workspaces'));
+      fs.mkdirSync(targetDir, { recursive: true });
+      usingDefault = true;
+    }
+
+    const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+    try {
+      const child = spawn(cmd, [targetDir], { detached: true, stdio: 'ignore' });
+      child.on('error', () => {
+        /* 忽略无图形环境时的打开失败 */
+      });
+      child.unref();
+    } catch {
+      /* 忽略环境不支持 */
+    }
+    return c.json({ ok: true, path: targetDir, usingDefault });
   });
 
   api.get('/tools', (c) => c.json({ tools: TOOL_META }));

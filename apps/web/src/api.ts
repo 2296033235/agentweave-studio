@@ -2,6 +2,7 @@ import type {
   Agent,
   AgentInput,
   AppSettingsPublic,
+  DebugNodeInput,
   DetectedCliAgent,
   GraphValidationResult,
   ModelProviderPublic,
@@ -14,7 +15,9 @@ import type {
   SettingsInput,
   ToolMeta,
   Workflow,
+  WorkflowExportBundle,
   WorkflowGraph,
+  WorkflowImportResult,
   WorkflowInput,
   WorkflowRun,
   WorkflowSummary,
@@ -100,8 +103,16 @@ export const api = {
     request<{ workflow: Workflow }>(`/workflows/${encodeURIComponent(id)}/duplicate`, { method: 'POST' }).then((r) => r.workflow),
   validateWorkflow: (graph: WorkflowGraph) =>
     request<GraphValidationResult>('/workflows/validate', { method: 'POST', body: JSON.stringify({ graph }) }),
+  exportWorkflow: (id: string) => request<WorkflowExportBundle>(`/workflows/${encodeURIComponent(id)}/export`),
+  importWorkflow: (bundle: unknown) =>
+    request<WorkflowImportResult>('/workflows/import', { method: 'POST', body: JSON.stringify(bundle) }),
   startRun: (workflowId: string, input: Record<string, string>) =>
     request<{ runId: string }>(`/workflows/${encodeURIComponent(workflowId)}/runs`, { method: 'POST', body: JSON.stringify({ input }) }),
+  debugNode: (workflowId: string, nodeId: string, body: DebugNodeInput = {}) =>
+    request<{ runId: string; reusedFromRunId: string | null }>(
+      `/workflows/${encodeURIComponent(workflowId)}/nodes/${encodeURIComponent(nodeId)}/debug`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 
   /* 运行 */
   listRuns: (opts?: { workflowId?: string; limit?: number }) => {
@@ -121,5 +132,6 @@ export const api = {
     request<{ settings: AppSettingsPublic }>('/settings', { method: 'PUT', body: JSON.stringify(input) }).then((r) => r.settings),
   checkWorkspace: (path: string) =>
     request<{ ok: boolean; resolvedPath: string; message: string }>('/settings/check-workspace', { method: 'POST', body: JSON.stringify({ path }) }),
+  openWorkspace: () => request<{ ok: boolean; path: string; usingDefault: boolean }>('/settings/open-workspace', { method: 'POST' }),
   listTools: () => request<{ tools: ToolMeta[] }>('/tools').then((r) => r.tools),
 };

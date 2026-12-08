@@ -1,6 +1,6 @@
 {
   "name": "agentweave-studio",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "AgentWeave Studio — 纯本地单机 Web 多 Agent 协作工作台",

@@ -1,17 +1,30 @@
 import path from 'node:path';
-import { mergeAgentConfig, type Agent, type AgentNode, type RunDetail, type RunEvent, type ToolCallTrace } from '@agentweave/shared';
+import {
+  isAgentNode,
+  mergeAgentConfig,
+  type Agent,
+  type AgentNode,
+  type NodeStatus,
+  type RunDetail,
+  type RunEvent,
+  type ToolCallTrace,
+  type WorkflowGraph,
+} from '@agentweave/shared';
 import type { AppContext } from '../context';
 import { listAgents } from '../services/agents';
 import { getProviderSecretConfig, listProviders, type ProviderSecretConfig } from '../services/providers';
-import { createRunRecord, finishRunRecord, getRunDetail, updateNodeExecution } from '../services/runs';
+import { createRunRecord, finishRunRecord, getRunDetail, listRuns, updateNodeExecution } from '../services/runs';
 import { getEffectiveSettings } from '../services/settings';
 import { getWorkflow, validateGraphWithDb } from '../services/workflows';
 import { HttpError } from '../util';
 import { DagScheduler, type ResolvedAgentRuntime, type SchedulerResult } from './scheduler';
 import type { LlmResolver, ToolRegistry } from './types';
 
+const MAX_STDERR_LOG_CHARS = 64 * 1024;
+
 interface LiveNodeBuffer {
   text: string;
+  stderrLog: string;
   toolCalls: ToolCallTrace[];
 }
 
@@ -42,27 +55,7 @@ export class RunManager {
     this.deps = deps;
   }
 
-  startRun(workflowId: string, rawInput: Record<string, string>): { runId: string } {
-    const wf = getWorkflow(this.ctx, workflowId);
-    const validation = validateGraphWithDb(this.ctx, wf.graph);
-    if (!validation.valid) {
-      throw new HttpError(400, '工作流校验未通过，请先修复画布中的错误', 'graph_invalid', { issues: validation.issues });
-    }
-
-    // 校验并合并 start 节点字段
-    const startNode = wf.graph.nodes.find((n) => n.type === 'start');
-    const mergedInput: Record<string, string> = { ...rawInput };
-    if (startNode && startNode.type === 'start') {
-      for (const f of startNode.data.fields) {
-        const val = rawInput[f.name] !== undefined && rawInput[f.name] !== '' ? rawInput[f.name]! : f.defaultValue;
-        mergedInput[f.name] = val;
-        if (f.required && !val.trim()) {
-          throw new HttpError(400, `开始参数「${f.label || f.name}」为必填项`, 'missing_input', { field: f.name });
-        }
-      }
-    }
-
-    // 预加载 Agent 与提供方密钥配置（确保整次运行配置一致，且密钥绝不外泄）
+  private loadExecutionResources() {
     const agentsById = new Map<string, Agent>(listAgents(this.ctx, false).map((a) => [a.id, a]));
     const providersById = new Map<string, ProviderSecretConfig>();
     const secrets: string[] = [];
@@ -76,12 +69,36 @@ export class RunManager {
     const settings = getEffectiveSettings(this.ctx);
     if (settings.searchApiKey) secrets.push(settings.searchApiKey);
 
-    const runId = createRunRecord(this.ctx, {
-      workflowId: wf.id,
-      workflowName: wf.name,
-      graph: wf.graph,
-      input: mergedInput,
-    });
+    const resolveAgentNode = (node: AgentNode): ResolvedAgentRuntime | { error: string } => {
+      const role = node.type === 'master_agent' ? 'master' : 'worker';
+      const baseAgent = node.data.agentId ? agentsById.get(node.data.agentId) : null;
+      const merged = mergeAgentConfig(baseAgent, node.data, role);
+      if (!merged.ok) return { error: merged.error };
+      const provider = providersById.get(merged.config.providerId);
+      if (!provider) return { error: `模型提供方（${merged.config.providerId}）不存在` };
+      const model = (merged.config.modelName || provider.defaultModel).trim();
+      if (!model && provider.type !== 'local_cli') {
+        return { error: `节点「${node.data.label || node.id}」未指定模型名称，且提供方未配置默认模型` };
+      }
+      return { config: merged.config, provider, model };
+    };
+
+    return { settings, secrets, resolveAgentNode };
+  }
+
+  private launchScheduler(params: {
+    runId: string;
+    workflowName: string;
+    graph: WorkflowGraph;
+    input: Record<string, string>;
+    singleNodeMode?: {
+      targetNodeId: string;
+      prefilledNodes: Record<string, { status: NodeStatus; outputText: string; outputJson: unknown }>;
+    };
+    resources: ReturnType<RunManager['loadExecutionResources']>;
+  }): void {
+    const { runId, workflowName, graph, input, singleNodeMode, resources } = params;
+    const { settings, secrets, resolveAgentNode } = resources;
 
     const controller = new AbortController();
     const record: ActiveRun = {
@@ -103,22 +120,8 @@ export class RunManager {
     };
     this.active.set(runId, record);
 
-    const resolveAgentNode = (node: AgentNode): ResolvedAgentRuntime | { error: string } => {
-      const role = node.type === 'master_agent' ? 'master' : 'worker';
-      const baseAgent = node.data.agentId ? agentsById.get(node.data.agentId) : null;
-      const merged = mergeAgentConfig(baseAgent, node.data, role);
-      if (!merged.ok) return { error: merged.error };
-      const provider = providersById.get(merged.config.providerId);
-      if (!provider) return { error: `模型提供方（${merged.config.providerId}）不存在` };
-      const model = (merged.config.modelName || provider.defaultModel).trim();
-      if (!model && provider.type !== 'local_cli') {
-        return { error: `节点「${node.data.label || node.id}」未指定模型名称，且提供方未配置默认模型` };
-      }
-      return { config: merged.config, provider, model };
-    };
-
     const handleEvent = (rawEv: RunEvent) => {
-      const ev: RunEvent = rawEv.type === 'run:start' ? { ...rawEv, workflowName: wf.name } : rawEv;
+      const ev: RunEvent = rawEv.type === 'run:start' ? { ...rawEv, workflowName } : rawEv;
       record.events.push(ev);
       this.persistEvent(runId, record, ev);
       for (const listener of record.listeners) {
@@ -132,13 +135,15 @@ export class RunManager {
 
     const scheduler = new DagScheduler({
       runId,
-      graph: wf.graph,
-      input: mergedInput,
+      graph,
+      input,
       limits: {
         maxConcurrency: settings.maxConcurrency,
         nodeTimeoutMs: settings.nodeTimeoutMs,
         maxToolSteps: settings.maxToolSteps,
+        maxRetries: settings.maxRetries,
       },
+      ...(singleNodeMode ? { singleNodeMode } : {}),
       resolveAgentNode,
       getAdapter: this.deps.getAdapter,
       tools: this.deps.tools,
@@ -157,14 +162,167 @@ export class RunManager {
       }, 5 * 60 * 1000);
       cleanup.unref();
     });
+  }
+
+  startRun(workflowId: string, rawInput: Record<string, string>): { runId: string } {
+    const wf = getWorkflow(this.ctx, workflowId);
+    const validation = validateGraphWithDb(this.ctx, wf.graph);
+    if (!validation.valid) {
+      throw new HttpError(400, '工作流校验未通过，请先修复画布中的错误', 'graph_invalid', { issues: validation.issues });
+    }
+
+    // 校验并合并 start 节点字段
+    const startNode = wf.graph.nodes.find((n) => n.type === 'start');
+    const mergedInput: Record<string, string> = { ...rawInput };
+    if (startNode && startNode.type === 'start') {
+      for (const f of startNode.data.fields) {
+        const val = rawInput[f.name] !== undefined && rawInput[f.name] !== '' ? rawInput[f.name]! : f.defaultValue;
+        mergedInput[f.name] = val;
+        if (f.required && !val.trim()) {
+          throw new HttpError(400, `开始参数「${f.label || f.name}」为必填项`, 'missing_input', { field: f.name });
+        }
+      }
+    }
+
+    const resources = this.loadExecutionResources();
+    const runId = createRunRecord(this.ctx, {
+      workflowId: wf.id,
+      workflowName: wf.name,
+      graph: wf.graph,
+      input: mergedInput,
+    });
+
+    this.launchScheduler({
+      runId,
+      workflowName: wf.name,
+      graph: wf.graph,
+      input: mergedInput,
+      resources,
+    });
 
     return { runId };
+  }
+
+  /** 单节点重跑调试：复用历史运行的上游输出，仅执行目标节点 */
+  startSingleNodeRun(
+    workflowId: string,
+    nodeId: string,
+    opts: { baseRunId?: string; input?: Record<string, string> } = {},
+  ): { runId: string; reusedFromRunId: string | null } {
+    const wf = getWorkflow(this.ctx, workflowId);
+    const targetNode = wf.graph.nodes.find((n) => n.id === nodeId);
+    if (!targetNode) {
+      throw new HttpError(404, `节点「${nodeId}」不存在`);
+    }
+    if (targetNode.type === 'start') {
+      throw new HttpError(400, '开始节点仅负责提供初始输入，无需单独重跑');
+    }
+
+    const resources = this.loadExecutionResources();
+    if (isAgentNode(targetNode)) {
+      const resolved = resources.resolveAgentNode(targetNode);
+      if ('error' in resolved) {
+        throw new HttpError(400, resolved.error, 'node_config_invalid');
+      }
+    }
+
+    // 查找可复用的历史运行记录（优先指定 baseRunId，否则取最近一次）
+    let baseDetail: RunDetail | null = null;
+    if (opts.baseRunId) {
+      baseDetail = getRunDetail(this.ctx, opts.baseRunId);
+    } else {
+      const recent = listRuns(this.ctx, { workflowId, limit: 1 })[0];
+      if (recent) {
+        baseDetail = getRunDetail(this.ctx, recent.id);
+      }
+    }
+
+    // 合并输入：start 默认值 < 历史运行输入 < 本次显式输入
+    const mergedInput: Record<string, string> = {};
+    const startNode = wf.graph.nodes.find((n) => n.type === 'start');
+    if (startNode && startNode.type === 'start') {
+      for (const f of startNode.data.fields) {
+        mergedInput[f.name] = f.defaultValue;
+      }
+    }
+    if (baseDetail?.input) {
+      Object.assign(mergedInput, baseDetail.input);
+    }
+    if (opts.input) {
+      for (const [k, v] of Object.entries(opts.input)) {
+        if (v !== undefined) mergedInput[k] = v;
+      }
+    }
+
+    const targetLabel = ('label' in targetNode.data && targetNode.data.label) || targetNode.id;
+    const workflowName = `${wf.name} · 单节点调试（${targetLabel}）`.slice(0, 120);
+
+    const runId = createRunRecord(this.ctx, {
+      workflowId: wf.id,
+      workflowName,
+      graph: wf.graph,
+      input: mergedInput,
+    });
+
+    const baseNodeMap = new Map((baseDetail?.nodes ?? []).map((n) => [n.nodeId, n]));
+    const prefilledNodes: Record<string, { status: NodeStatus; outputText: string; outputJson: unknown }> = {};
+
+    for (const n of wf.graph.nodes) {
+      if (n.id === nodeId) continue;
+      const prev = baseNodeMap.get(n.id);
+      if (n.type === 'start') {
+        const startText = JSON.stringify(mergedInput, null, 2);
+        prefilledNodes[n.id] = { status: 'completed', outputText: startText, outputJson: mergedInput };
+        updateNodeExecution(this.ctx, runId, n.id, {
+          status: 'completed',
+          resolvedPrompt: startText,
+          outputText: startText,
+          outputJson: mergedInput,
+        });
+        continue;
+      }
+      if (prev && (prev.status === 'completed' || prev.status === 'skipped')) {
+        prefilledNodes[n.id] = {
+          status: prev.status,
+          outputText: prev.outputText,
+          outputJson: prev.outputJson,
+        };
+        updateNodeExecution(this.ctx, runId, n.id, {
+          status: prev.status,
+          agentSnapshot: prev.agentSnapshot,
+          resolvedPrompt: prev.resolvedPrompt,
+          outputText: prev.outputText,
+          outputJson: prev.outputJson,
+          toolCalls: prev.toolCalls,
+          cliSession: prev.cliSession ?? null,
+          stderrLog: prev.stderrLog ?? '',
+          promptTokens: 0,
+          completionTokens: 0,
+          durationMs: prev.durationMs ?? 0,
+          errorMessage: prev.errorMessage,
+        });
+      }
+    }
+
+    this.launchScheduler({
+      runId,
+      workflowName,
+      graph: wf.graph,
+      input: mergedInput,
+      singleNodeMode: {
+        targetNodeId: nodeId,
+        prefilledNodes,
+      },
+      resources,
+    });
+
+    return { runId, reusedFromRunId: baseDetail?.id ?? null };
   }
 
   private getLiveBuffer(record: ActiveRun, nodeId: string): LiveNodeBuffer {
     let buf = record.live.get(nodeId);
     if (!buf) {
-      buf = { text: '', toolCalls: [] };
+      buf = { text: '', stderrLog: '', toolCalls: [] };
       record.live.set(nodeId, buf);
     }
     return buf;
@@ -187,6 +345,14 @@ export class RunManager {
       case 'node:token': {
         const buf = this.getLiveBuffer(record, ev.nodeId);
         buf.text += ev.delta;
+        break;
+      }
+      case 'node:log': {
+        const buf = this.getLiveBuffer(record, ev.nodeId);
+        if (buf.stderrLog.length < MAX_STDERR_LOG_CHARS) {
+          buf.stderrLog = (buf.stderrLog + ev.text).slice(0, MAX_STDERR_LOG_CHARS);
+          updateNodeExecution(this.ctx, runId, ev.nodeId, { stderrLog: buf.stderrLog });
+        }
         break;
       }
       case 'node:tool_call': {
@@ -212,6 +378,7 @@ export class RunManager {
           outputText: ev.outputText,
           outputJson: ev.outputJson,
           ...(buf ? { toolCalls: buf.toolCalls } : {}),
+          ...(buf && buf.stderrLog ? { stderrLog: buf.stderrLog } : {}),
           ...(ev.cliSession ? { cliSession: ev.cliSession } : {}),
           promptTokens: ev.promptTokens,
           completionTokens: ev.completionTokens,
@@ -234,6 +401,7 @@ export class RunManager {
           status: ev.status,
           errorMessage: ev.error,
           ...(buf && buf.text ? { outputText: buf.text } : {}),
+          ...(buf && buf.stderrLog ? { stderrLog: buf.stderrLog } : {}),
           ...(buf && buf.toolCalls.length ? { toolCalls: buf.toolCalls } : {}),
           finishedAt: ev.ts,
         });
@@ -310,6 +478,7 @@ export class RunManager {
         return {
           ...n,
           outputText: buf.text || n.outputText,
+          stderrLog: buf.stderrLog || n.stderrLog,
           toolCalls: buf.toolCalls.length ? [...buf.toolCalls] : n.toolCalls,
         };
       });

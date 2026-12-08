@@ -23,7 +23,7 @@ import { redactSecrets } from '../crypto';
 import type { ProviderSecretConfig } from '../services/providers';
 import type { EffectiveSettings } from '../services/settings';
 import { newId, nowIso } from '../util';
-import { errorMessage, type LlmResolver, type LlmToolHandle, type ToolRegistry } from './types';
+import { errorMessage, sleep, ToolError, type LlmResolver, type LlmToolHandle, type ToolRegistry } from './types';
 
 export interface ResolvedAgentRuntime {
   config: EffectiveAgentConfig;
@@ -52,6 +52,22 @@ export interface SchedulerOptions {
     maxConcurrency: number;
     nodeTimeoutMs: number;
     maxToolSteps: number;
+    /** 单节点失败自动退避重试次数（0 表示不重试） */
+    maxRetries?: number;
+    /** 退避重试基础等待毫秒（默认 1000ms，按 2^attempt 指数退避） */
+    retryBaseDelayMs?: number;
+  };
+  /** 单节点调试模式：复用历史运行的上游节点输出，仅执行目标节点且不触发下游 */
+  singleNodeMode?: {
+    targetNodeId: string;
+    prefilledNodes: Record<
+      string,
+      {
+        status: NodeStatus;
+        outputText: string;
+        outputJson: unknown;
+      }
+    >;
   };
   resolveAgentNode: (node: AgentNode) => ResolvedAgentRuntime | { error: string };
   getAdapter: LlmResolver;
@@ -116,6 +132,24 @@ export class DagScheduler {
       this.edgeState.set(e.id, 'pending');
     }
     this.adj = buildAdjacency(opts.graph.nodes, opts.graph.edges);
+
+    if (opts.singleNodeMode) {
+      const { targetNodeId, prefilledNodes } = opts.singleNodeMode;
+      for (const [nodeId, pre] of Object.entries(prefilledNodes)) {
+        if (nodeId === targetNodeId) continue;
+        const rt = this.runtimes.get(nodeId);
+        if (!rt) continue;
+        rt.status = pre.status;
+        rt.outputText = pre.outputText;
+        rt.outputJson = pre.outputJson;
+        this.internalState.set(nodeId, pre.status);
+        if (pre.status === 'skipped') {
+          for (const edge of this.adj.outgoing.get(nodeId) ?? []) {
+            this.edgeState.set(edge.id, 'skipped');
+          }
+        }
+      }
+    }
   }
 
   private emit(ev: RunEvent): void {
@@ -419,40 +453,93 @@ export class DagScheduler {
         }
 
         const adapter = this.opts.getAdapter(provider.type);
-        const llmRes = await adapter.generate({
-          provider,
-          model,
-          temperature: config.temperature,
-          system: systemParts.join('\n\n'),
-          prompt: resolvedPrompt,
-          agentName: config.agentName,
-          outputMode: config.outputMode,
-          outputSchema,
-          tools: toolHandles,
-          maxToolSteps,
-          workspaceRoot: this.opts.toolSettings.workspaceRoot,
-          defaultCliWorkspace: this.opts.defaultCliWorkspace ?? '',
-          signal: nodeCtrl.signal,
-          onToken: (delta) => {
-            if (!delta || this.stopped) return;
-            this.emit({ type: 'node:token', runId: this.opts.runId, ts: nowIso(), nodeId, delta });
-          },
-        });
+        const maxRetries = Math.max(0, Math.min(3, this.opts.limits.maxRetries ?? 0));
+        const retryBaseDelayMs = Math.max(10, this.opts.limits.retryBaseDelayMs ?? 1000);
 
-        if (toolFailure) throw toolFailure;
-        if (timedOut) throw new Error(`节点执行超时（${this.opts.limits.nodeTimeoutMs}ms）`);
-
+        let llmRes: Awaited<ReturnType<typeof adapter.generate>> | null = null;
         let outputJson: unknown = null;
-        if (config.outputMode === 'json') {
-          const extracted = extractJsonFromText(llmRes.text);
-          if (!extracted.ok) {
-            throw new Error(`JSON 输出校验失败：${extracted.error}`);
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          toolSteps = 0;
+          try {
+            const res = await adapter.generate({
+              provider,
+              model,
+              temperature: config.temperature,
+              system: systemParts.join('\n\n'),
+              prompt: resolvedPrompt,
+              agentName: config.agentName,
+              outputMode: config.outputMode,
+              outputSchema,
+              tools: toolHandles,
+              maxToolSteps,
+              workspaceRoot: this.opts.toolSettings.workspaceRoot,
+              defaultCliWorkspace: this.opts.defaultCliWorkspace ?? '',
+              signal: nodeCtrl.signal,
+              onToken: (delta) => {
+                if (!delta || this.stopped) return;
+                this.emit({ type: 'node:token', runId: this.opts.runId, ts: nowIso(), nodeId, delta });
+              },
+              onLog: (stream, text) => {
+                if (!text || this.stopped) return;
+                this.emit({ type: 'node:log', runId: this.opts.runId, ts: nowIso(), nodeId, stream, text });
+              },
+            });
+
+            if (toolFailure) throw toolFailure;
+            if (timedOut) throw new Error(`节点执行超时（${this.opts.limits.nodeTimeoutMs}ms）`);
+
+            let parsedJson: unknown = null;
+            if (config.outputMode === 'json') {
+              const extracted = extractJsonFromText(res.text);
+              if (!extracted.ok) {
+                throw new Error(`JSON 输出校验失败：${extracted.error}`);
+              }
+              const checked = validateWithJsonSchema(extracted.value, outputSchema);
+              if (!checked.ok) {
+                throw new Error(`JSON 输出校验失败：${checked.error}`);
+              }
+              parsedJson = checked.value;
+            }
+
+            llmRes = res;
+            outputJson = parsedJson;
+            break;
+          } catch (attemptErr) {
+            const nonRetryable =
+              attempt >= maxRetries ||
+              this.cancelled ||
+              this.stopped ||
+              timedOut ||
+              Boolean(toolFailure) ||
+              attemptErr instanceof ToolError ||
+              nodeCtrl.signal.aborted;
+            if (nonRetryable) {
+              throw attemptErr;
+            }
+            const delayMs = retryBaseDelayMs * Math.pow(2, attempt);
+            this.emit({
+              type: 'node:log',
+              runId: this.opts.runId,
+              ts: nowIso(),
+              nodeId,
+              stream: 'info',
+              text: `[自动重试] 第 ${attempt + 1} 次执行失败（${errorMessage(attemptErr)}），将在 ${delayMs}ms 后进行第 ${attempt + 2} 次尝试...\n`,
+            });
+            await sleep(delayMs, nodeCtrl.signal);
+            this.emit({
+              type: 'node:log',
+              runId: this.opts.runId,
+              ts: nowIso(),
+              nodeId,
+              stream: 'info',
+              text: `[自动重试] 开始第 ${attempt + 2} 次尝试...\n`,
+            });
           }
-          const checked = validateWithJsonSchema(extracted.value, outputSchema);
-          if (!checked.ok) {
-            throw new Error(`JSON 输出校验失败：${checked.error}`);
-          }
-          outputJson = checked.value;
+        }
+
+        if (!llmRes) {
+          throw new Error('节点执行未返回结果');
         }
 
         const durationMs = Date.now() - started;
@@ -548,8 +635,8 @@ export class DagScheduler {
       ...(res.matchedHandle !== undefined ? { matchedHandle: res.matchedHandle } : {}),
       ...(res.cliSession !== undefined ? { cliSession: res.cliSession } : {}),
     });
-    // 已停止时不再继续传播下游
-    if (!this.stopped) {
+    // 已停止或处于单节点调试模式时不再继续传播下游
+    if (!this.stopped && !this.opts.singleNodeMode) {
       this.onTerminal(nodeId, 'completed', res.matchedHandle);
     }
   }
@@ -576,10 +663,18 @@ export class DagScheduler {
       nodeIds: this.opts.graph.nodes.map((n) => n.id),
     });
 
-    const startNode = this.opts.graph.nodes.find((n) => n.type === 'start');
-    if (startNode && !this.stopped) {
-      this.setState(startNode.id, 'queued');
-      this.ready.push(startNode.id);
+    if (this.opts.singleNodeMode) {
+      const targetId = this.opts.singleNodeMode.targetNodeId;
+      if (this.nodesById.has(targetId) && !this.stopped) {
+        this.setState(targetId, 'queued');
+        this.ready.push(targetId);
+      }
+    } else {
+      const startNode = this.opts.graph.nodes.find((n) => n.type === 'start');
+      if (startNode && !this.stopped) {
+        this.setState(startNode.id, 'queued');
+        this.ready.push(startNode.id);
+      }
     }
 
     await new Promise<void>((resolve) => {
@@ -589,8 +684,10 @@ export class DagScheduler {
 
     this.opts.signal.removeEventListener('abort', onExternalAbort);
 
-    // 清理尚未开始的 pending / queued 节点
+    // 清理尚未开始的 pending / queued 节点（单节点调试模式下仅处理目标节点本身）
+    const singleTargetId = this.opts.singleNodeMode?.targetNodeId;
     for (const [nodeId, st] of this.internalState) {
+      if (singleTargetId && nodeId !== singleTargetId) continue;
       if (st === 'pending' || st === 'queued') {
         const msg = '运行已终止，节点未执行';
         this.setState(nodeId, 'cancelled');
@@ -640,12 +737,18 @@ export class DagScheduler {
       };
     }
 
-    const endOutputs = this.opts.graph.nodes
-      .filter((n) => n.type === 'end')
-      .map((n) => this.runtimes.get(n.id))
-      .filter((rt): rt is NodeRuntime => Boolean(rt && rt.status === 'completed'))
-      .map((rt) => rt.outputText);
-    const finalOutput = endOutputs.join('\n\n---\n\n');
+    let finalOutput = '';
+    if (this.opts.singleNodeMode) {
+      const targetRt = this.runtimes.get(this.opts.singleNodeMode.targetNodeId);
+      finalOutput = targetRt?.outputText ?? '';
+    } else {
+      const endOutputs = this.opts.graph.nodes
+        .filter((n) => n.type === 'end')
+        .map((n) => this.runtimes.get(n.id))
+        .filter((rt): rt is NodeRuntime => Boolean(rt && rt.status === 'completed'))
+        .map((rt) => rt.outputText);
+      finalOutput = endOutputs.join('\n\n---\n\n');
+    }
 
     this.emit({
       type: 'run:complete',

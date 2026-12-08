@@ -11,6 +11,8 @@ import {
   CheckCircle2,
   Cpu,
   FolderCheck,
+  FolderOpen,
+  FolderSearch,
   Globe,
   Loader2,
   Pencil,
@@ -97,8 +99,10 @@ export function SettingsPage() {
   const [maxConcurrency, setMaxConcurrency] = useState(4);
   const [nodeTimeoutMs, setNodeTimeoutMs] = useState(120000);
   const [maxToolSteps, setMaxToolSteps] = useState(5);
+  const [maxRetries, setMaxRetries] = useState(0);
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const hasDesktopPicker = Boolean(window.agentweaveDesktop?.pickDirectory);
 
   useEffect(() => {
     if (!settings) return;
@@ -108,6 +112,7 @@ export function SettingsPage() {
     setMaxConcurrency(settings.maxConcurrency);
     setNodeTimeoutMs(settings.nodeTimeoutMs);
     setMaxToolSteps(settings.maxToolSteps);
+    setMaxRetries(settings.maxRetries ?? 0);
     setSearchApiKey('');
     setClearSearchKey(false);
   }, [settings]);
@@ -262,9 +267,43 @@ export function SettingsPage() {
     }
   };
 
-  const handleCheckWorkspace = async () => {
-    const res = await api.checkWorkspace(workspaceRoot);
+  const handleCheckWorkspace = async (overridePath?: string) => {
+    const res = await api.checkWorkspace(overridePath ?? workspaceRoot);
     setWorkspaceCheck(res);
+  };
+
+  const handlePickWorkspace = async () => {
+    if (!window.agentweaveDesktop?.pickDirectory) return;
+    try {
+      const picked = await window.agentweaveDesktop.pickDirectory(workspaceRoot);
+      if (!picked) return;
+      setWorkspaceRoot(picked);
+      setWorkspaceCheck(null);
+      await handleCheckWorkspace(picked);
+    } catch (err) {
+      setWorkspaceCheck({ ok: false, resolvedPath: '', message: err instanceof Error ? err.message : '选择文件夹失败' });
+    }
+  };
+
+  const handleOpenWorkspace = async () => {
+    try {
+      const configured = workspaceRoot.trim();
+      if (configured && window.agentweaveDesktop?.openPath) {
+        const res = await window.agentweaveDesktop.openPath(configured);
+        if (res.ok) {
+          setWorkspaceCheck({ ok: true, resolvedPath: configured, message: '已在系统文件管理器中打开目录' });
+          return;
+        }
+      }
+      const res = await api.openWorkspace();
+      setWorkspaceCheck({
+        ok: true,
+        resolvedPath: res.path,
+        message: res.usingDefault ? '已在文件管理器中打开 AW 默认工作目录' : '已在文件管理器中打开当前工作目录',
+      });
+    } catch (err) {
+      setWorkspaceCheck({ ok: false, resolvedPath: '', message: err instanceof Error ? err.message : '打开目录失败' });
+    }
   };
 
   const handleSaveSettings = async (e: FormEvent) => {
@@ -281,6 +320,7 @@ export function SettingsPage() {
         maxConcurrency,
         nodeTimeoutMs,
         maxToolSteps,
+        maxRetries,
       });
       await reloadSettings();
       setSettingsMsg({ ok: true, text: '本地设置已保存' });
@@ -515,7 +555,7 @@ export function SettingsPage() {
             {/* AW 统一工作目录 */}
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-slate-700">AW 平台统一工作目录（workspace_root）</label>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
                   value={workspaceRoot}
@@ -524,8 +564,18 @@ export function SettingsPage() {
                     setWorkspaceCheck(null);
                   }}
                   placeholder="例如 E:\AI\my-workspace（留空时：fs 工具禁用，本机 CLI 使用 AW 默认目录）"
-                  className="flex-1 rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
+                  className="min-w-[260px] flex-1 rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-xs focus:border-indigo-500 focus:outline-none"
                 />
+                {hasDesktopPicker && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePickWorkspace()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                  >
+                    <FolderSearch className="h-3.5 w-3.5" />
+                    选择文件夹
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void handleCheckWorkspace()}
@@ -533,6 +583,14 @@ export function SettingsPage() {
                 >
                   <FolderCheck className="h-3.5 w-3.5" />
                   校验目录
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleOpenWorkspace()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-xs font-medium text-teal-700 hover:bg-teal-100"
+                >
+                  <FolderOpen className="h-3.5 w-3.5" />
+                  打开目录
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
@@ -607,7 +665,7 @@ export function SettingsPage() {
               <h2 className="text-sm font-bold text-slate-900">DAG 调度引擎参数</h2>
             </div>
 
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
               <label className="block">
                 <span className="text-xs font-medium text-slate-700">最大并发节点数（1–32）</span>
                 <input
@@ -643,6 +701,24 @@ export function SettingsPage() {
                   onChange={(e) => setMaxToolSteps(Number(e.target.value) || 5)}
                   className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
                 />
+              </label>
+
+              <label className="block">
+                <span className="text-xs font-medium text-slate-700">失败自动重试次数（0–3 次）</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={3}
+                  value={maxRetries}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    setMaxRetries(Number.isFinite(n) ? Math.max(0, Math.min(3, Math.trunc(n))) : 0);
+                  }}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs focus:border-indigo-500 focus:outline-none"
+                />
+                <span className="mt-1 block text-[10px] text-slate-400">
+                  API/CLI 瞬时失败时按 1s→2s→4s 指数退避重试（安全工具越界不重试）
+                </span>
               </label>
             </div>
 
