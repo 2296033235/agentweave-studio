@@ -6,6 +6,9 @@ import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import {
   AgentInputSchema,
+  ChatSendMessageSchema,
+  ChatSessionCreateSchema,
+  ChatSessionUpdateSchema,
   DebugNodeInputSchema,
   formatZodError,
   ProviderInputSchema,
@@ -17,13 +20,25 @@ import {
   WorkflowExportBundleSchema,
   WorkflowGraphSchema,
   WorkflowInputSchema,
+  type ChatEvent,
   type RunEvent,
 } from '@agentweave/shared';
 import type { AppContext } from '../context';
+import type { ChatManager } from '../engine/chat-manager';
 import { fetchProviderModels, testProviderConnection } from '../engine/llm/ai-sdk';
 import { detectLocalCliAgents } from '../engine/llm/local-cli';
 import type { RunManager } from '../engine/run-manager';
 import { cloneAgent, createAgent, deleteAgent, getAgentOrThrow, listAgents, updateAgent } from '../services/agents';
+import {
+  createChatSession,
+  deleteChatSession,
+  getChatAttachmentRecord,
+  getChatMessageOrThrow,
+  getChatSessionDetail,
+  listChatSessions,
+  saveUploadedAttachment,
+  updateChatSession,
+} from '../services/chat';
 import { createProvider, deleteProvider, getProviderSecretConfig, listProviders, updateProvider } from '../services/providers';
 import { deleteRun, listRuns } from '../services/runs';
 import { checkWorkspaceRoot, getEffectiveSettings, getPublicSettings, updateSettings } from '../services/settings';
@@ -58,10 +73,14 @@ function isTerminalRunEvent(ev: RunEvent): boolean {
   return ev.type === 'run:complete' || ev.type === 'run:error' || ev.type === 'run:cancelled';
 }
 
+function isTerminalChatEvent(ev: ChatEvent): boolean {
+  return ev.type === 'chat:complete' || ev.type === 'chat:error' || ev.type === 'chat:cancelled';
+}
+
 const ValidateBodySchema = z.object({ graph: WorkflowGraphSchema });
 const CheckWorkspaceBodySchema = z.object({ path: z.string().max(1000).default('') });
 
-export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
+export function createApiRouter(ctx: AppContext, runManager: RunManager, chatManager?: ChatManager): Hono {
   const api = new Hono();
 
   api.get('/health', (c) => c.json({ ok: true, time: nowIso() }));
@@ -315,6 +334,162 @@ export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
             }, 15_000);
           });
 
+          if (!gotEvent && !aborted) {
+            await stream.writeSSE({ event: 'ping', data: nowIso() });
+          }
+        }
+      } finally {
+        sub.unsubscribe();
+      }
+    });
+  });
+
+  /* ---------- 多功能 Agent 对话台（Chat / Plan / Goal + 附件） ---------- */
+  api.get('/chat/sessions', (c) => c.json({ sessions: listChatSessions(ctx) }));
+
+  api.post('/chat/sessions', async (c) => {
+    const input = await parseJson(c, ChatSessionCreateSchema);
+    const session = createChatSession(ctx, input);
+    return c.json({ session }, 201);
+  });
+
+  api.get('/chat/sessions/:id', (c) => c.json({ session: getChatSessionDetail(ctx, c.req.param('id')) }));
+
+  api.patch('/chat/sessions/:id', async (c) => {
+    const input = await parseJson(c, ChatSessionUpdateSchema);
+    const session = updateChatSession(ctx, c.req.param('id'), input);
+    return c.json({ session });
+  });
+
+  api.delete('/chat/sessions/:id', (c) => {
+    deleteChatSession(ctx, c.req.param('id'));
+    return c.json({ ok: true });
+  });
+
+  api.post('/chat/attachments', async (c) => {
+    let form: FormData;
+    try {
+      form = await c.req.formData();
+    } catch {
+      throw new HttpError(400, '请使用 multipart/form-data 上传文件');
+    }
+    const rawFile = form.get('file');
+    if (!(rawFile instanceof File)) {
+      throw new HttpError(400, '未找到上传文件字段 file');
+    }
+    const ab = await rawFile.arrayBuffer();
+    const attachment = await saveUploadedAttachment(ctx, {
+      name: rawFile.name || 'attachment',
+      type: rawFile.type || 'application/octet-stream',
+      buffer: Buffer.from(ab),
+    });
+    return c.json({ attachment }, 201);
+  });
+
+  api.get('/chat/attachments/:id', (c) => {
+    const rec = getChatAttachmentRecord(ctx, c.req.param('id'));
+    if (!fs.existsSync(rec.storedPath) || !fs.statSync(rec.storedPath).isFile()) {
+      throw new HttpError(404, '附件文件已不存在');
+    }
+    const body = fs.readFileSync(rec.storedPath);
+    return new Response(body, {
+      status: 200,
+      headers: {
+        'content-type': rec.mimeType || 'application/octet-stream',
+        'x-content-type-options': 'nosniff',
+        'content-disposition': `${rec.isImage ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(rec.name)}`,
+      },
+    });
+  });
+
+  api.post('/chat/sessions/:id/messages', async (c) => {
+    if (!chatManager) throw new HttpError(500, '对话引擎未初始化');
+    const body = await parseJson(c, ChatSendMessageSchema);
+    const res = chatManager.sendMessage(c.req.param('id'), body);
+    return c.json(res, 201);
+  });
+
+  api.post('/chat/streams/:messageId/cancel', (c) => {
+    if (!chatManager) throw new HttpError(500, '对话引擎未初始化');
+    const cancelled = chatManager.cancel(c.req.param('messageId'));
+    return c.json({ ok: true, cancelled });
+  });
+
+  api.get('/chat/streams/:messageId', (c) => {
+    if (!chatManager) throw new HttpError(500, '对话引擎未初始化');
+    const messageId = c.req.param('messageId');
+    c.header('Cache-Control', 'no-cache, no-transform');
+    c.header('X-Accel-Buffering', 'no');
+
+    return streamSSE(c, async (stream) => {
+      let seq = 1;
+      const queue: ChatEvent[] = [];
+      let notify: (() => void) | null = null;
+      let aborted = false;
+
+      const sub = chatManager.subscribe(messageId, (ev) => {
+        queue.push(ev);
+        if (notify) {
+          const fn = notify;
+          notify = null;
+          fn();
+        }
+      });
+
+      if (!sub) {
+        try {
+          const message = getChatMessageOrThrow(ctx, messageId);
+          await stream.writeSSE({
+            id: String(seq++),
+            event: 'chat:snapshot',
+            data: JSON.stringify(message),
+          });
+        } catch (err) {
+          const msg = err instanceof HttpError ? err.message : '消息不存在';
+          await stream.writeSSE({
+            id: String(seq++),
+            event: 'error',
+            data: JSON.stringify({ error: msg }),
+          });
+        }
+        return;
+      }
+
+      stream.onAbort(() => {
+        aborted = true;
+        sub.unsubscribe();
+        if (notify) {
+          const fn = notify;
+          notify = null;
+          fn();
+        }
+      });
+
+      try {
+        for (const ev of sub.replay) {
+          if (aborted) return;
+          await stream.writeSSE({ id: String(seq++), event: ev.type, data: JSON.stringify(ev) });
+          if (isTerminalChatEvent(ev)) return;
+        }
+        while (!aborted) {
+          while (queue.length > 0) {
+            const ev = queue.shift()!;
+            if (aborted) return;
+            await stream.writeSSE({ id: String(seq++), event: ev.type, data: JSON.stringify(ev) });
+            if (isTerminalChatEvent(ev)) return;
+          }
+          if (aborted) return;
+          let pingTimer: ReturnType<typeof setTimeout> | undefined;
+          const gotEvent = await new Promise<boolean>((resolve) => {
+            notify = () => {
+              if (pingTimer) clearTimeout(pingTimer);
+              resolve(true);
+            };
+            pingTimer = setTimeout(() => {
+              notify = null;
+              resolve(false);
+            }, 15_000);
+          });
           if (!gotEvent && !aborted) {
             await stream.writeSSE({ event: 'ping', data: nowIso() });
           }

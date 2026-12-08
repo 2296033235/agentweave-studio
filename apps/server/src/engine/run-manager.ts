@@ -55,6 +55,10 @@ export class RunManager {
     this.deps = deps;
   }
 
+  getDeps(): RunManagerDeps {
+    return this.deps;
+  }
+
   private loadExecutionResources() {
     const agentsById = new Map<string, Agent>(listAgents(this.ctx, false).map((a) => [a.id, a]));
     const providersById = new Map<string, ProviderSecretConfig>();

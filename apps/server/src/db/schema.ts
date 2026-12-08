@@ -98,4 +98,57 @@ export const appMeta = sqliteTable('app_meta', {
   value: text('value').notNull(),
 });
 
-export const schema = { modelProviders, agents, workflows, workflowRuns, nodeExecutions, appSettings, appMeta };
+export const chatSessions = sqliteTable('chat_sessions', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull().default('新对话'),
+  targetType: text('target_type', { enum: ['agent', 'workflow'] }).notNull(),
+  targetId: text('target_id').notNull(),
+  mode: text('mode', { enum: ['chat', 'plan', 'goal'] }).notNull().default('chat'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const chatMessages = sqliteTable('chat_messages', {
+  id: text('id').primaryKey(),
+  sessionId: text('session_id').notNull(),
+  role: text('role', { enum: ['user', 'assistant'] }).notNull(),
+  mode: text('mode', { enum: ['chat', 'plan', 'goal'] }).notNull().default('chat'),
+  content: text('content').notNull().default(''),
+  attachmentsJson: text('attachments_json').notNull().default('[]'),
+  toolCallsJson: text('tool_calls_json').notNull().default('[]'),
+  metaJson: text('meta_json').notNull().default('{}'),
+  cliSessionJson: text('cli_session_json'),
+  stderrLog: text('stderr_log').notNull().default(''),
+  runId: text('run_id'),
+  status: text('status', { enum: ['streaming', 'completed', 'failed', 'cancelled'] }).notNull().default('completed'),
+  promptTokens: integer('prompt_tokens').notNull().default(0),
+  completionTokens: integer('completion_tokens').notNull().default(0),
+  durationMs: integer('duration_ms'),
+  errorMessage: text('error_message'),
+  createdAt: text('created_at').notNull(),
+});
+
+export const chatAttachments = sqliteTable('chat_attachments', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  mimeType: text('mime_type').notNull().default('application/octet-stream'),
+  size: integer('size').notNull().default(0),
+  storedPath: text('stored_path').notNull(),
+  textContent: text('text_content').notNull().default(''),
+  truncated: integer('truncated', { mode: 'boolean' }).notNull().default(false),
+  isImage: integer('is_image', { mode: 'boolean' }).notNull().default(false),
+  createdAt: text('created_at').notNull(),
+});
+
+export const schema = {
+  modelProviders,
+  agents,
+  workflows,
+  workflowRuns,
+  nodeExecutions,
+  appSettings,
+  appMeta,
+  chatSessions,
+  chatMessages,
+  chatAttachments,
+};

@@ -587,6 +587,168 @@ export const RUN_EVENT_TYPES: RunEventType[] = [
 ];
 
 /* ------------------------------------------------------------------ */
+/* 多功能 Agent 对话台（Chat / Plan / Goal + 附件 + 多轮上下文）          */
+/* ------------------------------------------------------------------ */
+
+export const ChatModeSchema = z.enum(['chat', 'plan', 'goal']);
+export type ChatMode = z.infer<typeof ChatModeSchema>;
+
+export const ChatTargetTypeSchema = z.enum(['agent', 'workflow']);
+export type ChatTargetType = z.infer<typeof ChatTargetTypeSchema>;
+
+export const ChatMessageRoleSchema = z.enum(['user', 'assistant']);
+export type ChatMessageRole = z.infer<typeof ChatMessageRoleSchema>;
+
+export const ChatMessageStatusSchema = z.enum(['streaming', 'completed', 'failed', 'cancelled']);
+export type ChatMessageStatus = z.infer<typeof ChatMessageStatusSchema>;
+
+export const ChatAttachmentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1).max(260),
+  mimeType: z.string().max(120).default('application/octet-stream'),
+  size: z.number().int().nonnegative(),
+  textContent: z.string().max(60000).default(''),
+  truncated: z.boolean().default(false),
+  isImage: z.boolean().default(false),
+  url: z.string().default(''),
+  localPath: z.string().default(''),
+});
+export type ChatAttachment = z.infer<typeof ChatAttachmentSchema>;
+
+export interface ChatGoalStep {
+  index: number;
+  title: string;
+  status: 'running' | 'completed' | 'failed';
+  summary: string;
+  toolCalls: ToolCallTrace[];
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface ChatWorkflowNodeTrace {
+  nodeId: string;
+  nodeLabel: string;
+  status: NodeStatus;
+  durationMs: number | null;
+  errorMessage?: string | null;
+}
+
+export interface ChatMessageMeta {
+  goalSteps?: ChatGoalStep[];
+  workflowNodes?: ChatWorkflowNodeTrace[];
+  planApproved?: boolean;
+  targetName?: string;
+  modelName?: string;
+}
+
+export const ChatSessionCreateSchema = z.object({
+  title: z.string().trim().max(120).default('新对话'),
+  targetType: ChatTargetTypeSchema.default('agent'),
+  targetId: z.string().min(1, '请选择对话目标'),
+  mode: ChatModeSchema.default('chat'),
+});
+export type ChatSessionCreateInput = z.input<typeof ChatSessionCreateSchema>;
+
+export const ChatSessionUpdateSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  targetType: ChatTargetTypeSchema.optional(),
+  targetId: z.string().min(1).optional(),
+  mode: ChatModeSchema.optional(),
+});
+export type ChatSessionUpdateInput = z.input<typeof ChatSessionUpdateSchema>;
+
+export const ChatSendMessageSchema = z.object({
+  content: z.string().max(100000).default(''),
+  mode: ChatModeSchema.optional(),
+  attachmentIds: z.array(z.string().min(1)).max(10).default([]),
+  executePlanMessageId: z.string().optional(),
+});
+export type ChatSendMessageInput = z.input<typeof ChatSendMessageSchema>;
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  targetType: ChatTargetType;
+  targetId: string;
+  mode: ChatMode;
+  messageCount?: number;
+  lastMessagePreview?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  sessionId: string;
+  role: ChatMessageRole;
+  mode: ChatMode;
+  content: string;
+  attachments: ChatAttachment[];
+  toolCalls: ToolCallTrace[];
+  meta: ChatMessageMeta;
+  cliSession: CliSessionInfo | null;
+  stderrLog: string;
+  runId: string | null;
+  status: ChatMessageStatus;
+  promptTokens: number;
+  completionTokens: number;
+  durationMs: number | null;
+  errorMessage: string | null;
+  createdAt: string;
+}
+
+export interface ChatSessionDetail extends ChatSession {
+  messages: ChatMessage[];
+}
+
+export type ChatEvent =
+  | {
+      type: 'chat:start';
+      messageId: string;
+      sessionId: string;
+      mode: ChatMode;
+      ts: string;
+      targetName?: string;
+      modelName?: string;
+      runId?: string;
+    }
+  | { type: 'chat:step'; messageId: string; ts: string; step: ChatGoalStep }
+  | { type: 'chat:node'; messageId: string; ts: string; node: ChatWorkflowNodeTrace; runId?: string }
+  | { type: 'chat:token'; messageId: string; ts: string; delta: string }
+  | { type: 'chat:log'; messageId: string; ts: string; stream: 'stderr' | 'info'; text: string }
+  | { type: 'chat:tool_call'; messageId: string; ts: string; call: ToolCallTrace }
+  | { type: 'chat:tool_result'; messageId: string; ts: string; call: ToolCallTrace }
+  | {
+      type: 'chat:complete';
+      messageId: string;
+      ts: string;
+      content: string;
+      promptTokens: number;
+      completionTokens: number;
+      durationMs: number;
+      cliSession?: CliSessionInfo | null;
+      runId?: string | null;
+      meta?: ChatMessageMeta;
+    }
+  | { type: 'chat:error'; messageId: string; ts: string; error: string; durationMs: number }
+  | { type: 'chat:cancelled'; messageId: string; ts: string; durationMs: number };
+
+export type ChatEventType = ChatEvent['type'];
+
+export const CHAT_EVENT_TYPES: ChatEventType[] = [
+  'chat:start',
+  'chat:step',
+  'chat:node',
+  'chat:token',
+  'chat:log',
+  'chat:tool_call',
+  'chat:tool_result',
+  'chat:complete',
+  'chat:error',
+  'chat:cancelled',
+];
+
+/* ------------------------------------------------------------------ */
 /* 内置工具元数据                                                       */
 /* ------------------------------------------------------------------ */
 

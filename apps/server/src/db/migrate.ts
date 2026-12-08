@@ -138,6 +138,55 @@ ALTER TABLE app_settings ADD COLUMN max_retries INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE node_executions ADD COLUMN stderr_log TEXT NOT NULL DEFAULT '';
 `,
   },
+  {
+    version: 4,
+    name: 'chat_sessions_and_attachments',
+    sql: `
+CREATE TABLE IF NOT EXISTS chat_sessions (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '新对话',
+  target_type TEXT NOT NULL CHECK (target_type IN ('agent','workflow')),
+  target_id TEXT NOT NULL,
+  mode TEXT NOT NULL DEFAULT 'chat' CHECK (mode IN ('chat','plan','goal')),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated ON chat_sessions (updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_messages (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+  role TEXT NOT NULL CHECK (role IN ('user','assistant')),
+  mode TEXT NOT NULL DEFAULT 'chat' CHECK (mode IN ('chat','plan','goal')),
+  content TEXT NOT NULL DEFAULT '',
+  attachments_json TEXT NOT NULL DEFAULT '[]',
+  tool_calls_json TEXT NOT NULL DEFAULT '[]',
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  cli_session_json TEXT,
+  stderr_log TEXT NOT NULL DEFAULT '',
+  run_id TEXT,
+  status TEXT NOT NULL DEFAULT 'completed' CHECK (status IN ('streaming','completed','failed','cancelled')),
+  prompt_tokens INTEGER NOT NULL DEFAULT 0,
+  completion_tokens INTEGER NOT NULL DEFAULT 0,
+  duration_ms INTEGER,
+  error_message TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session ON chat_messages (session_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS chat_attachments (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+  size INTEGER NOT NULL DEFAULT 0,
+  stored_path TEXT NOT NULL,
+  text_content TEXT NOT NULL DEFAULT '',
+  truncated INTEGER NOT NULL DEFAULT 0,
+  is_image INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+`,
+  },
 ];
 
 export function runMigrations(sqlite: Database.Database): number[] {

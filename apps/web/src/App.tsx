@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
-import { Bot, History, Settings, Workflow } from 'lucide-react';
+import { Bot, History, MessageSquare, Settings, Workflow } from 'lucide-react';
 import { BrowserRouter, NavLink, Navigate, Route, Routes } from 'react-router-dom';
 import { AgentsPage } from './pages/AgentsPage';
+import { ChatPage } from './pages/ChatPage';
 import { RunDetailPage } from './pages/RunDetailPage';
 import { RunsPage } from './pages/RunsPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -10,6 +11,7 @@ import { useAppDataStore } from './stores/appData';
 
 const NAV_ITEMS = [
   { to: '/workflows', label: '工作流画布', shortLabel: '画布', icon: Workflow },
+  { to: '/chat', label: 'Agent 对话台', shortLabel: '对话', icon: MessageSquare },
   { to: '/agents', label: 'Agent 角色库', shortLabel: '角色库', icon: Bot },
   { to: '/runs', label: '运行历史', shortLabel: '历史', icon: History },
   { to: '/settings', label: '本地设置', shortLabel: '设置', icon: Settings },
@@ -68,6 +70,8 @@ function AppShell() {
             <Route path="/" element={<Navigate to="/workflows" replace />} />
             <Route path="/workflows" element={<WorkbenchPage />} />
             <Route path="/workflows/:id" element={<WorkbenchPage />} />
+            <Route path="/chat" element={<ChatPage />} />
+            <Route path="/chat/:id" element={<ChatPage />} />
             <Route path="/agents" element={<AgentsPage />} />
             <Route path="/runs" element={<RunsPage />} />
             <Route path="/runs/:id" element={<RunDetailPage />} />

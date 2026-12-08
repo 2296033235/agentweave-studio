@@ -110,10 +110,67 @@ function formatToolSummaries(runs: ToolRunSummary[]): string {
   return lines.join('\n');
 }
 
+function extractCurrentInstruction(prompt: string): string {
+  const m = /## 当前用户指令\s*\n([\s\S]+)$/.exec(prompt);
+  if (m?.[1]?.trim()) return m[1].trim();
+  return prompt.trim();
+}
+
+function extractAttachedNames(prompt: string): string[] {
+  const names: string[] = [];
+  const re = /#### 文件：([^\n（(]+)|- (?:图片|二进制)附件：\*\*([^*]+)\*\*/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(prompt)) !== null) {
+    const name = (m[1] || m[2] || '').trim();
+    if (name) names.push(name);
+  }
+  return names;
+}
+
 function buildTextOutput(req: LlmRequest, toolRuns: ToolRunSummary[]): string {
-  const promptCompact = req.prompt.replace(/\s+/g, ' ').trim();
+  const userInstruction = extractCurrentInstruction(req.prompt);
+  const attachedFiles = extractAttachedNames(req.prompt);
+  const fileNotice = attachedFiles.length > 0 ? `\n- **已读取附件**：${attachedFiles.map((f) => `\`${f}\``).join('、')}` : '';
+
+  // 1) PLAN（规划）模式演示输出
+  if (req.system.includes('【当前处于 PLAN（规划）模式】')) {
+    const sections = [
+      `### 执行方案规划（Plan 模式 · ${req.agentName}）`,
+      `> 当前处于只读规划模式，已自动屏蔽写入操作。确认下方步骤后可点击 **「按此计划执行」** 直接落地。`,
+      `**1. 目标拆解**\n- 核心需求：${userInstruction.slice(0, 140) || '按附件与要求推进'}${fileNotice}`,
+      `**2. 建议执行步骤**\n1. **梳理输入与依赖**：核对当前上下文与工作目录环境，确认边界条件。\n2. **分模块落地实现**：按优先级逐步完成核心产出，并实时记录工具调用与中间结果。\n3. **自检与收尾验收**：校验产出完整性、修复异常并输出最终摘要报告。`,
+      `**3. 关键风险与确认点**\n- 如涉及本地文件修改，建议在设置页确认 \`workspace_root\` 指向目标目录。`,
+    ];
+    if (toolRuns.length > 0) sections.push(`**参考工具检索**\n${formatToolSummaries(toolRuns)}`);
+    return sections.join('\n\n');
+  }
+
+  // 2) GOAL（自主目标推进）模式多轮演示输出
+  const goalMatch = /【当前处于 GOAL（自主目标推进）模式 · 第 (\d+)\/(\d+) 轮】/.exec(req.system);
+  if (goalMatch) {
+    const iter = Number(goalMatch[1] || '1');
+    if (iter === 1) {
+      const parts = [
+        `#### 阶段 1：目标拆解与首轮推进`,
+        `已针对「${userInstruction.slice(0, 100)}」完成拆解与首轮落地处理。${fileNotice}`,
+        toolRuns.length > 0 ? `**本轮工具执行**\n${formatToolSummaries(toolRuns)}` : '- 已建立初始结构并准备进入自检与收尾阶段。',
+        `[GOAL_STATUS: CONTINUE]`,
+      ];
+      return parts.join('\n\n');
+    }
+    const parts = [
+      `### 目标交付汇总（Goal 模式 · ${req.agentName}）`,
+      `> 已通过 **${iter} 轮自主迭代**完成目标拆解、执行落地与结果自检（内置 Mock 演练）。`,
+      `**最终成果摘要**\n- 任务目标：${userInstruction.slice(0, 140)}${fileNotice}\n- 阶段 1：完成需求拆解、上下文收集与初稿构建。\n- 阶段 ${iter}：完成质量复核、细节补齐与最终交付整理。`,
+      toolRuns.length > 0 ? `**工具执行记录**\n${formatToolSummaries(toolRuns)}` : '',
+      `[GOAL_STATUS: DONE]`,
+    ].filter(Boolean);
+    return parts.join('\n\n');
+  }
+
+  const promptCompact = userInstruction.replace(/\s+/g, ' ').trim();
   const understanding = promptCompact.slice(0, 120) || '无输入提示词';
-  const bulletLines = req.prompt
+  const bulletLines = userInstruction
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0 && !s.startsWith('#'))
@@ -123,7 +180,7 @@ function buildTextOutput(req: LlmRequest, toolRuns: ToolRunSummary[]): string {
   const sections: string[] = [
     `### ${req.agentName} · Mock 输出`,
     `> 模型：\`${req.model}\`（内置模拟，未调用外部 API）`,
-    `**任务理解**：${understanding}`,
+    `**任务理解**：${understanding}${fileNotice}`,
   ];
   if (toolRuns.length > 0) {
     sections.push(`**工具结果摘要**\n${formatToolSummaries(toolRuns)}`);

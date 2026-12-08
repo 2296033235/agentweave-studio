@@ -2,6 +2,13 @@ import type {
   Agent,
   AgentInput,
   AppSettingsPublic,
+  ChatAttachment,
+  ChatMessage,
+  ChatSendMessageInput,
+  ChatSession,
+  ChatSessionCreateInput,
+  ChatSessionDetail,
+  ChatSessionUpdateInput,
   DebugNodeInput,
   DetectedCliAgent,
   GraphValidationResult,
@@ -134,4 +141,38 @@ export const api = {
     request<{ ok: boolean; resolvedPath: string; message: string }>('/settings/check-workspace', { method: 'POST', body: JSON.stringify({ path }) }),
   openWorkspace: () => request<{ ok: boolean; path: string; usingDefault: boolean }>('/settings/open-workspace', { method: 'POST' }),
   listTools: () => request<{ tools: ToolMeta[] }>('/tools').then((r) => r.tools),
+
+  /* 多功能 Agent 对话台 */
+  listChatSessions: () => request<{ sessions: ChatSession[] }>('/chat/sessions').then((r) => r.sessions),
+  createChatSession: (input: ChatSessionCreateInput) =>
+    request<{ session: ChatSession }>('/chat/sessions', { method: 'POST', body: JSON.stringify(input) }).then((r) => r.session),
+  getChatSession: (id: string) => request<{ session: ChatSessionDetail }>(`/chat/sessions/${encodeURIComponent(id)}`).then((r) => r.session),
+  updateChatSession: (id: string, input: ChatSessionUpdateInput) =>
+    request<{ session: ChatSession }>(`/chat/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(input) }).then(
+      (r) => r.session,
+    ),
+  deleteChatSession: (id: string) => request<{ ok: boolean }>(`/chat/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  sendChatMessage: (sessionId: string, input: ChatSendMessageInput) =>
+    request<{ session: ChatSession; userMessage: ChatMessage; assistantMessage: ChatMessage }>(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/messages`,
+      { method: 'POST', body: JSON.stringify(input) },
+    ),
+  cancelChatStream: (messageId: string) =>
+    request<{ ok: boolean; cancelled: boolean }>(`/chat/streams/${encodeURIComponent(messageId)}/cancel`, { method: 'POST' }),
+  uploadChatAttachment: async (file: File): Promise<ChatAttachment> => {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await fetch('/api/chat/attachments', { method: 'POST', body: form });
+    const text = await res.text();
+    let json: Record<string, unknown> = {};
+    try {
+      json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      json = {};
+    }
+    if (!res.ok) {
+      throw new ApiError(res.status, typeof json.error === 'string' ? json.error : `上传失败（HTTP ${res.status}）`);
+    }
+    return json.attachment as ChatAttachment;
+  },
 };

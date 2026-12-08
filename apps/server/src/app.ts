@@ -5,8 +5,10 @@ import type { AppContext } from './context';
 import { redactSecrets, SecretBox } from './crypto';
 import { openDatabase } from './db/client';
 import { seedIfNeeded } from './db/seed';
+import { ChatManager } from './engine/chat-manager';
 import type { RunManager } from './engine/run-manager';
 import { createApiRouter } from './routes/api';
+import { recoverStaleChatMessages } from './services/chat';
 import { getProviderSecretConfig, listProviders } from './services/providers';
 import { recoverStaleRuns } from './services/runs';
 import { getEffectiveSettings } from './services/settings';
@@ -23,6 +25,7 @@ export function createServerContext(config: ServerConfig, opts: { skipSeed?: boo
   const ctx: AppContext = { db, sqlite, secrets, config };
   if (!opts.skipSeed) seedIfNeeded(ctx);
   recoverStaleRuns(ctx);
+  recoverStaleChatMessages(ctx);
   return ctx;
 }
 
@@ -41,8 +44,9 @@ function collectKnownSecrets(ctx: AppContext): string[] {
   return out;
 }
 
-export function createApp(ctx: AppContext, runManager: RunManager): Hono {
+export function createApp(ctx: AppContext, runManager: RunManager, chatManager?: ChatManager): Hono {
   const app = new Hono();
+  const chats = chatManager ?? new ChatManager(ctx, runManager);
 
   app.onError((err, c) => {
     if (err instanceof HttpError) {
@@ -61,6 +65,6 @@ export function createApp(ctx: AppContext, runManager: RunManager): Hono {
     return c.json({ error: '服务器内部错误', code: 'internal_error' }, 500);
   });
 
-  app.route('/api', createApiRouter(ctx, runManager));
+  app.route('/api', createApiRouter(ctx, runManager, chats));
   return app;
 }
