@@ -2,7 +2,14 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { buildCliInvocation, buildResumeCommand, parseCliJsonLine } from '../src/engine/llm/local-cli';
+import {
+  buildChildEnv,
+  buildCliInvocation,
+  buildResumeCommand,
+  inspectNpmCmdShim,
+  parseCliJsonLine,
+  resolveCliExecutable,
+} from '../src/engine/llm/local-cli';
 import { createAgent } from '../src/services/agents';
 import { createProvider } from '../src/services/providers';
 import { updateSettings } from '../src/services/settings';
@@ -155,5 +162,38 @@ process.stdout.write('CLI_REPLY:' + input.trim());
     // 验证 CLI 确实把文件写在了 AW 统一工作目录内
     const written = await fs.readFile(path.join(workspace, 'cli-artifact.txt'), 'utf8');
     expect(written).toBe('FROM_CLI:整理周报');
+  });
+
+  it('4. 跨平台适配：悬空 npm .cmd 自动过滤、子进程 PATH 补全与非 PATH 可执行文件接管命令', async () => {
+    const dir = await makeTempDir();
+    // 1) buildChildEnv 把可执行文件所在目录注入子进程 PATH（兼容 Windows Path 大小写）
+    const fakeExe = path.join(dir, process.platform === 'win32' ? 'fake-agent.exe' : 'fake-agent');
+    const env = buildChildEnv(fakeExe, false);
+    const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
+    expect(env[pathKey]).toContain(dir);
+
+    // 2) 非系统 PATH 的带空格路径（如 WindowsApps Codex）生成可直接执行的接管命令
+    const bundledResume = buildResumeCommand('codex', 'thr_99', path.join(dir, 'Program Files', 'codex.exe'));
+    expect(bundledResume).toContain('thr_99');
+    expect(bundledResume).toContain('codex.exe');
+
+    // 3) Codex 参数自动携带 -C 工作目录
+    const inv = buildCliInvocation({ presetId: 'codex', model: '', system: '', prompt: 'hi', extraArgs: [], cwd: dir });
+    expect(inv.args).toContain('-C');
+    expect(inv.args).toContain(dir);
+
+    // 4) Windows 悬空 npm .cmd 壳（目标 JS 不存在）应被过滤，避免卸载残留误报
+    if (process.platform === 'win32') {
+      const danglingCmd = path.join(dir, 'dangling-tool.cmd');
+      await fs.writeFile(
+        danglingCmd,
+        '@ECHO off\r\n"%_prog%" "%dp0%\\node_modules\\gone\\cli.mjs" %*\r\n',
+        'utf8',
+      );
+      const inspected = inspectNpmCmdShim(danglingCmd);
+      expect(inspected.foundRef).toBe(true);
+      expect(inspected.scriptPath).toBeNull();
+      expect(resolveCliExecutable(danglingCmd)).toBeNull();
+    }
   });
 });

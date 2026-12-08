@@ -106,7 +106,7 @@ export function getCliPresetMeta(presetId: CliPresetId): CliPresetMeta | undefin
   return CLI_PRESET_LIST.find((p) => p.presetId === presetId);
 }
 
-/** 收集系统 PATH 与常见 CLI 安装目录（即使用户未将 npm/local 加入 PATH 也能自动探测） */
+/** 收集系统 PATH 与跨平台常见 CLI / 版本管理器安装目录 */
 function getSearchDirs(): string[] {
   const dirs: string[] = [];
   const seen = new Set<string>();
@@ -114,9 +114,30 @@ function getSearchDirs(): string[] {
     if (!dir) return;
     const norm = path.resolve(dir);
     const key = process.platform === 'win32' ? norm.toLowerCase() : norm;
-    if (!seen.has(key) && fs.existsSync(norm)) {
-      seen.add(key);
-      dirs.push(norm);
+    try {
+      if (!seen.has(key) && fs.existsSync(norm) && fs.statSync(norm).isDirectory()) {
+        seen.add(key);
+        dirs.push(norm);
+      }
+    } catch {
+      /* ignore inaccessible directory */
+    }
+  };
+
+  /** 安全展开单层版本号子目录（如 nvm / fnm / Python*）并倒序优先最新版 */
+  const addVersionedSubdirs = (parentDir: string, suffix: string[], nameFilter?: RegExp) => {
+    try {
+      if (!fs.existsSync(parentDir)) return;
+      const entries = fs
+        .readdirSync(parentDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && (!nameFilter || nameFilter.test(d.name)))
+        .map((d) => d.name)
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' }));
+      for (const name of entries.slice(0, 6)) {
+        add(path.join(parentDir, name, ...suffix));
+      }
+    } catch {
+      /* ignore */
     }
   };
 
@@ -128,31 +149,101 @@ function getSearchDirs(): string[] {
   if (process.platform === 'win32') {
     const appData = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
     const localAppData = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    add(process.env.NPM_CONFIG_PREFIX);
+    add(process.env.NVM_SYMLINK);
+    add(process.env.NODE_HOME);
+    add(process.env.FNM_MULTISHELL_PATH);
     add(path.join(appData, 'npm'));
     add(path.join(localAppData, 'pnpm'));
+    add(path.join(localAppData, 'Yarn', 'bin'));
+    add(path.join(home, '.volta', 'bin'));
+    add(path.join(home, 'scoop', 'shims'));
     add(path.join(home, '.local', 'bin'));
     add(path.join(home, '.claude', 'local'));
+    add(path.join(home, '.claude', 'bin'));
     add(path.join(home, '.bun', 'bin'));
     add(path.join(home, '.cargo', 'bin'));
     add(path.join(home, '.opencode', 'bin'));
     add(path.join(home, '.antigravity', 'bin'));
     add(path.join(localAppData, 'Programs', 'Antigravity', 'bin'));
+    add(path.join(localAppData, 'Programs', 'antigravity', 'bin'));
+    add(path.join(localAppData, 'Programs', 'Antigravity', 'resources', 'bin'));
     add(path.join(localAppData, 'Programs', 'cursor', 'resources', 'app', 'bin'));
+    // Python pip / uv 安装的 CLI（如 aider）
+    addVersionedSubdirs(path.join(localAppData, 'Programs', 'Python'), ['Scripts'], /^Python/i);
+    addVersionedSubdirs(path.join(appData, 'Python'), ['Scripts'], /^Python/i);
   } else {
+    add(process.env.NPM_CONFIG_PREFIX ? path.join(process.env.NPM_CONFIG_PREFIX, 'bin') : undefined);
     add(path.join(home, '.local', 'bin'));
     add(path.join(home, '.npm-global', 'bin'));
-    add(path.join(home, '.claude', 'local'));
+    add(path.join(home, '.volta', 'bin'));
     add(path.join(home, '.bun', 'bin'));
     add(path.join(home, '.cargo', 'bin'));
     add(path.join(home, '.opencode', 'bin'));
+    add(path.join(home, '.claude', 'local'));
+    add(path.join(home, '.claude', 'bin'));
+    add(path.join(home, '.pnpm-global', 'bin'));
+    add(path.join(home, '.local', 'share', 'pnpm'));
+    add(path.join(home, 'Library', 'pnpm'));
+    add(path.join(home, '.asdf', 'shims'));
+    add(path.join(home, '.mise', 'shims'));
+    addVersionedSubdirs(path.join(home, '.nvm', 'versions', 'node'), ['bin']);
+    addVersionedSubdirs(path.join(home, '.fnm', 'node-versions'), ['installation', 'bin']);
     add('/opt/homebrew/bin');
+    add('/opt/homebrew/sbin');
     add('/usr/local/bin');
     add('/usr/bin');
+    if (process.platform === 'darwin') {
+      add('/Applications/Codex.app/Contents/Resources');
+      add('/Applications/Antigravity.app/Contents/Resources/app/bin');
+      add('/Applications/Cursor.app/Contents/Resources/app/bin');
+    }
   }
   return dirs;
 }
 
-/** 在指定目录列表和直接路径中定位可执行文件 */
+/**
+ * Windows 下尝试解析 npm / pnpm 生成的 .cmd shim，提取其底层 JS 入口：
+ * - 返回 `{ foundRef: true, scriptPath }` 表示解析出明确引用的 JS 入口（scriptPath 为 null 代表目标已丢失，属卸载残留空壳）
+ * - 返回 `{ foundRef: false, scriptPath: null }` 表示普通批处理脚本
+ */
+export function inspectNpmCmdShim(cmdFile: string): { foundRef: boolean; scriptPath: string | null } {
+  if (process.platform !== 'win32' || !/\.cmd$/i.test(cmdFile)) {
+    return { foundRef: false, scriptPath: null };
+  }
+  try {
+    const content = fs.readFileSync(cmdFile, 'utf8');
+    const patterns = [
+      /"%dp0%\\([^"\r\n]+\.(?:m?js|cjs))"/i,
+      /"%~dp0\\([^"\r\n]+\.(?:m?js|cjs))"/i,
+      /"%basedir%\\([^"\r\n]+\.(?:m?js|cjs))"/i,
+    ];
+    for (const re of patterns) {
+      const m = re.exec(content);
+      if (m?.[1]) {
+        const scriptPath = path.resolve(path.dirname(cmdFile), m[1]);
+        return { foundRef: true, scriptPath: fs.existsSync(scriptPath) ? scriptPath : null };
+      }
+    }
+    return { foundRef: false, scriptPath: null };
+  } catch {
+    return { foundRef: false, scriptPath: null };
+  }
+}
+
+function isUsableExecutableFile(fullPath: string): boolean {
+  try {
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) return false;
+    // 过滤卸载不干净残留的悬空 npm .cmd 壳文件
+    const shim = inspectNpmCmdShim(fullPath);
+    if (shim.foundRef && !shim.scriptPath) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** 在指定目录列表和直接路径中定位可执行文件（同步快速路径） */
 export function resolveCliExecutable(commandOrPath: string): string | null {
   const raw = commandOrPath.trim();
   if (!raw) return null;
@@ -160,10 +251,10 @@ export function resolveCliExecutable(commandOrPath: string): string | null {
   // 若用户传入的是含路径分隔符的绝对/相对路径，直接校验文件存在性
   if (raw.includes('/') || raw.includes('\\') || path.isAbsolute(raw)) {
     const resolved = path.resolve(raw);
-    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) return resolved;
+    if (isUsableExecutableFile(resolved)) return resolved;
     if (process.platform === 'win32') {
       for (const ext of ['.exe', '.cmd', '.bat']) {
-        if (fs.existsSync(resolved + ext) && fs.statSync(resolved + ext).isFile()) return resolved + ext;
+        if (isUsableExecutableFile(resolved + ext)) return resolved + ext;
       }
     }
     return null;
@@ -177,53 +268,241 @@ export function resolveCliExecutable(commandOrPath: string): string | null {
   for (const dir of dirs) {
     for (const name of candidates) {
       const full = path.join(dir, name);
-      try {
-        if (fs.existsSync(full) && fs.statSync(full).isFile()) return full;
-      } catch {
-        /* ignore permission errors */
+      if (isUsableExecutableFile(full)) return full;
+    }
+  }
+  return null;
+}
+
+/** 扫描 VS Code / Cursor / Antigravity 扩展目录下内置的原生 CLI 二进制（仅作后备发现） */
+function findIdeExtensionCli(presetId: CliPresetId): string | null {
+  const home = os.homedir();
+  const extRoots = [
+    path.join(home, '.vscode', 'extensions'),
+    path.join(home, '.cursor', 'extensions'),
+    path.join(home, '.antigravity', 'extensions'),
+  ];
+  const isWin = process.platform === 'win32';
+  const isMac = process.platform === 'darwin';
+  const arch = process.arch;
+
+  let dirPrefix: RegExp | null = null;
+  let relCandidates: string[] = [];
+
+  if (presetId === 'codex') {
+    dirPrefix = /^openai\.chatgpt-/i;
+    if (isWin) {
+      relCandidates = [
+        path.join('bin', 'windows-x86_64', 'codex.exe'),
+        path.join('bin', 'windows-arm64', 'codex.exe'),
+        path.join('resources', 'codex.exe'),
+      ];
+    } else if (isMac) {
+      relCandidates = [
+        path.join('bin', arch === 'arm64' ? 'macos-aarch64' : 'macos-x86_64', 'codex'),
+        path.join('bin', 'macos-aarch64', 'codex'),
+        path.join('bin', 'macos-x86_64', 'codex'),
+      ];
+    } else {
+      relCandidates = [
+        path.join('bin', arch === 'arm64' ? 'linux-aarch64' : 'linux-x86_64', 'codex'),
+        path.join('bin', 'linux-x86_64', 'codex'),
+      ];
+    }
+  } else if (presetId === 'claude') {
+    dirPrefix = /^anthropic\.claude-code-/i;
+    const binName = isWin ? 'claude.exe' : 'claude';
+    relCandidates = [path.join('resources', 'native-binary', binName), path.join('bin', binName)];
+  }
+
+  if (!dirPrefix) return null;
+
+  for (const root of extRoots) {
+    try {
+      if (!fs.existsSync(root)) continue;
+      const dirs = fs
+        .readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && dirPrefix!.test(d.name))
+        .map((d) => d.name)
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true, sensitivity: 'base' }));
+      for (const name of dirs.slice(0, 3)) {
+        for (const rel of relCandidates) {
+          const full = path.join(root, name, rel);
+          if (isUsableExecutableFile(full)) return full;
+        }
       }
+    } catch {
+      /* ignore */
+    }
+  }
+  return null;
+}
+
+let cachedWinCodexPath: { value: string | null; expiresAt: number } | null = null;
+
+/** Windows 下探测微软商店 / MSIX 桌面版 OpenAI Codex 内置的 codex.exe（无需管理员权限） */
+function findWindowsStoreCodexCli(): Promise<string | null> {
+  if (process.platform !== 'win32') return Promise.resolve(null);
+  const now = Date.now();
+  if (cachedWinCodexPath && cachedWinCodexPath.expiresAt > now) {
+    if (!cachedWinCodexPath.value || isUsableExecutableFile(cachedWinCodexPath.value)) {
+      return Promise.resolve(cachedWinCodexPath.value);
+    }
+  }
+
+  return new Promise((resolve) => {
+    let out = '';
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      cachedWinCodexPath = { value: val, expiresAt: Date.now() + 60_000 };
+      resolve(val);
+    };
+
+    let child: ChildProcess;
+    try {
+      child = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          "(Get-AppxPackage -Name 'OpenAI.Codex' -ErrorAction SilentlyContinue | Sort-Object Version -Descending | Select-Object -First 1).InstallLocation",
+        ],
+        { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, shell: false },
+      );
+    } catch {
+      finish(null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      killProcessTree(child);
+      finish(null);
+    }, 3000);
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (out.length < 2048) out += chunk.toString('utf8');
+    });
+    child.on('error', () => {
+      clearTimeout(timer);
+      finish(null);
+    });
+    child.on('close', () => {
+      clearTimeout(timer);
+      const loc = out
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .find((s) => s.length > 0);
+      if (!loc) {
+        finish(null);
+        return;
+      }
+      const candidates = [
+        path.join(loc, 'app', 'resources', 'codex.exe'),
+        path.join(loc, 'resources', 'codex.exe'),
+        path.join(loc, 'codex.exe'),
+      ];
+      const found = candidates.find((p) => isUsableExecutableFile(p)) ?? null;
+      finish(found);
+    });
+  });
+}
+
+/** 异步补充探测桌面应用或 IDE 扩展内置的 CLI */
+async function discoverBundledCli(presetId: CliPresetId): Promise<string | null> {
+  if (presetId === 'codex') {
+    const storeExe = await findWindowsStoreCodexCli();
+    if (storeExe) return storeExe;
+  }
+  return findIdeExtensionCli(presetId);
+}
+
+/**
+ * 综合定位 CLI 可执行文件：
+ * 1) 优先直接路径 / 系统 PATH / 常见工具目录；
+ * 2) 若为内置预设且常规位置未找到，进一步探测桌面端（如 Windows 商店版 Codex）及 IDE 扩展内置 CLI；
+ * 3) 若之前保存的 WindowsApps / IDE 扩展绝对路径因软件自动更新版本号目录失效，自动自愈定位最新版本！
+ */
+export async function resolveCliExecutableAsync(commandOrPath: string, presetId?: CliPresetId | ''): Promise<string | null> {
+  const direct = resolveCliExecutable(commandOrPath);
+  if (direct) return direct;
+
+  if (presetId && presetId !== 'custom') {
+    const raw = commandOrPath.trim();
+    const isShortName = !raw.includes('/') && !raw.includes('\\') && !path.isAbsolute(raw);
+    const isVersionedBundlePath = /WindowsApps[/\\]OpenAI\.Codex_|[/\\]extensions[/\\](?:openai\.chatgpt-|anthropic\.claude-code-)/i.test(raw);
+    if (isShortName || isVersionedBundlePath) {
+      const meta = getCliPresetMeta(presetId);
+      if (meta && isVersionedBundlePath) {
+        // 先试系统 PATH 中是否新装了官方 CLI，再查新版桌面包/扩展
+        const fromPath = resolveCliExecutable(meta.command);
+        if (fromPath) return fromPath;
+      }
+      return discoverBundledCli(presetId);
     }
   }
   return null;
 }
 
 /**
- * Windows 下尝试解析 npm 生成的 .cmd shim，直接提取其底层 JS 入口并用 node 无 shell 启动，
- * 避免 cmd.exe 对换行符、引号、&、| 等字符的转义破坏。
+ * 构造跨平台安全的子进程环境变量：
+ * - 补充常见开发工具目录至 PATH（解决 macOS/Linux GUI 启动 Electron 时丢失 nvm/homebrew PATH 的问题）
+ * - 运行 npm .cmd 的 JS 入口时，若处于 Electron 打包环境则注入 ELECTRON_RUN_AS_NODE=1
  */
-function resolveNpmCmdShim(cmdFile: string): string | null {
-  if (process.platform !== 'win32' || !/\.cmd$/i.test(cmdFile)) return null;
-  try {
-    const content = fs.readFileSync(cmdFile, 'utf8');
-    const m = /"%dp0%\\([^"\r\n]+\.(?:m?js|cjs))"/i.exec(content);
-    if (!m?.[1]) return null;
-    const scriptPath = path.resolve(path.dirname(cmdFile), m[1]);
-    return fs.existsSync(scriptPath) ? scriptPath : null;
-  } catch {
-    return null;
+export function buildChildEnv(executable: string, runAsNode = false): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === 'path') ?? 'PATH';
+  const currentParts = (env[pathKey] ?? '').split(path.delimiter).filter(Boolean);
+  const seen = new Set(currentParts.map((p) => (process.platform === 'win32' ? p.toLowerCase() : p)));
+
+  const extraDirs = [path.dirname(executable), ...getSearchDirs()];
+  for (const dir of extraDirs) {
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir;
+    if (!seen.has(key)) {
+      seen.add(key);
+      currentParts.push(dir);
+    }
   }
+  env[pathKey] = currentParts.join(path.delimiter);
+
+  if (runAsNode && process.versions.electron) {
+    env.ELECTRON_RUN_AS_NODE = '1';
+  }
+  return env;
+}
+
+function quoteForCmd(arg: string): string {
+  if (!arg) return '""';
+  return `"${arg.replace(/"/g, '""')}"`;
 }
 
 function spawnSafe(executable: string, args: string[], cwd: string): ChildProcess {
   if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)) {
-    const shimJs = resolveNpmCmdShim(executable);
-    if (shimJs) {
-      return spawn(process.execPath, [shimJs, ...args], {
+    const shim = inspectNpmCmdShim(executable);
+    if (shim.scriptPath) {
+      return spawn(process.execPath, [shim.scriptPath, ...args], {
         cwd,
+        env: buildChildEnv(executable, true),
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,
       });
     }
-    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', executable, ...args], {
+    const cmdLine = [quoteForCmd(executable), ...args.map(quoteForCmd)].join(' ');
+    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${cmdLine}"`], {
       cwd,
+      env: buildChildEnv(executable, false),
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      windowsVerbatimArguments: true,
       shell: false,
     });
   }
   return spawn(executable, args, {
     cwd,
+    env: buildChildEnv(executable, false),
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
     shell: false,
@@ -251,7 +530,7 @@ function killProcessTree(child: ChildProcess): void {
   }
 }
 
-function probeVersion(executable: string, timeoutMs = 4000): Promise<string> {
+function probeVersion(executable: string, timeoutMs = 6000): Promise<string> {
   return new Promise((resolve) => {
     let out = '';
     let settled = false;
@@ -297,11 +576,11 @@ function probeVersion(executable: string, timeoutMs = 4000): Promise<string> {
   });
 }
 
-/** 自动扫描本机已安装的常见 CLI Agent（覆盖 PATH 与常见全局安装目录） */
+/** 自动扫描本机已安装的常见 CLI Agent（覆盖 PATH、常见包管理器、Windows 商店桌面版与 IDE 扩展内置 CLI） */
 export async function detectLocalCliAgents(): Promise<DetectedCliAgent[]> {
   const results = await Promise.all(
     CLI_PRESET_LIST.map(async (preset): Promise<DetectedCliAgent> => {
-      const exe = resolveCliExecutable(preset.command);
+      const exe = await resolveCliExecutableAsync(preset.command, preset.presetId);
       if (!exe) {
         return {
           presetId: preset.presetId,
@@ -356,7 +635,7 @@ export async function testLocalCliProvider(cfg: {
   if (!cmd) {
     return { ok: false, latencyMs: 0, message: '请先填写 CLI 可执行命令或绝对路径，或点击「扫描本机 CLI Agent」自动填入' };
   }
-  const exe = resolveCliExecutable(cmd);
+  const exe = await resolveCliExecutableAsync(cmd, cfg.cliPreset);
   if (!exe) {
     return {
       ok: false,
@@ -413,6 +692,7 @@ export function buildCliInvocation(opts: {
     }
     case 'codex': {
       const args = ['exec', '--json', '--sandbox', 'workspace-write', '--skip-git-repo-check'];
+      if (opts.cwd.trim()) args.push('-C', opts.cwd.trim());
       if (model) args.push('-m', model);
       args.push(...extra, '-');
       return { args, stdinText: combined, parseJsonLines: true };
@@ -461,18 +741,38 @@ export function buildCliInvocation(opts: {
   }
 }
 
-export function buildResumeCommand(presetId: CliPresetId, sessionId: string | undefined): string | undefined {
+function formatCliForShell(defaultCmd: string, executablePath?: string): string {
+  if (!executablePath) return defaultCmd;
+  // 若命令本身已在系统 PATH 中，直接使用简短命令名最清爽
+  const pathParts = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+  const exeDir = path.dirname(path.resolve(executablePath));
+  const inSystemPath = pathParts.some((p) => {
+    const a = path.resolve(p);
+    return process.platform === 'win32' ? a.toLowerCase() === exeDir.toLowerCase() : a === exeDir;
+  });
+  if (inSystemPath) return defaultCmd;
+  if (process.platform === 'win32') {
+    return executablePath.includes(' ') ? `& "${executablePath}"` : `"${executablePath}"`;
+  }
+  return executablePath.includes(' ') ? `"${executablePath}"` : executablePath;
+}
+
+export function buildResumeCommand(
+  presetId: CliPresetId,
+  sessionId: string | undefined,
+  executablePath?: string,
+): string | undefined {
   if (!sessionId?.trim()) return undefined;
   const sid = sessionId.trim();
   switch (presetId) {
     case 'codex':
-      return `codex resume ${sid}`;
+      return `${formatCliForShell('codex', executablePath)} resume ${sid}`;
     case 'claude':
-      return `claude --resume ${sid}`;
+      return `${formatCliForShell('claude', executablePath)} --resume ${sid}`;
     case 'gemini':
-      return `gemini --resume ${sid}`;
+      return `${formatCliForShell('gemini', executablePath)} --resume ${sid}`;
     case 'openclaw':
-      return `openclaw agent --session-id ${sid}`;
+      return `${formatCliForShell('openclaw', executablePath)} agent --session-id ${sid}`;
     default:
       return undefined;
   }
@@ -617,7 +917,7 @@ export class LocalCliAdapter implements LlmAdapter {
       throw new Error(`本机 CLI 提供方「${req.provider.name}」未配置可执行命令或路径`);
     }
 
-    const executablePath = resolveCliExecutable(rawCmd);
+    const executablePath = await resolveCliExecutableAsync(rawCmd, presetId);
     if (!executablePath) {
       throw new Error(`未在本机找到 CLI 可执行文件：${rawCmd}。请前往「本地设置」重新扫描或修正路径。`);
     }
@@ -730,15 +1030,14 @@ export class LocalCliAdapter implements LlmAdapter {
       req.onToken(finalText);
     }
 
+    const resumeCmd = buildResumeCommand(presetId, state.sessionId, executablePath);
     const cliSession: CliSessionInfo = {
       presetId,
       executablePath,
       cwd,
       usingDefaultWorkspace,
       ...(state.sessionId ? { sessionId: state.sessionId } : {}),
-      ...(state.sessionId && buildResumeCommand(presetId, state.sessionId)
-        ? { resumeCommand: buildResumeCommand(presetId, state.sessionId) }
-        : {}),
+      ...(resumeCmd ? { resumeCommand: resumeCmd } : {}),
     };
 
     return {

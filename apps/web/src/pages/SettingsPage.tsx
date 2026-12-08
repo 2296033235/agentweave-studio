@@ -383,7 +383,7 @@ export function SettingsPage() {
                 <div className="flex items-center gap-2 text-xs font-semibold text-violet-900">
                   <Terminal className="h-4 w-4 text-violet-600" />
                   <span>
-                    本机 CLI 自动扫描完成：发现 <strong className="text-emerald-700">{foundClis.length}</strong> 个已安装 CLI（扫描范围：系统 PATH + npm / local / claude / bun 等常见目录）
+                    本机 CLI 自动扫描完成：发现 <strong className="text-emerald-700">{foundClis.length}</strong> 个已安装 CLI（扫描范围：系统 PATH + npm / pnpm / nvm / Volta / Python / Homebrew / 桌面端与 IDE 扩展内置 CLI）
                   </span>
                 </div>
                 <button
@@ -409,6 +409,12 @@ export function SettingsPage() {
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-xs font-semibold text-slate-900">{cli.name}</span>
                             <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">已安装</span>
+                            {/WindowsApps|\.app\/Contents\//i.test(cli.executablePath) && (
+                              <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-800">桌面版内置</span>
+                            )}
+                            {/[/\\]extensions[/\\]/i.test(cli.executablePath) && (
+                              <span className="rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-medium text-teal-800">扩展内置</span>
+                            )}
                             {cli.supportsResume && (
                               <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-700">支持终端接管</span>
                             )}
