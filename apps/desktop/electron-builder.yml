@@ -45,6 +45,7 @@ mac:
 linux:
   icon: build/icon.png
   category: Development
+  maintainer: Masen <2296033235@qq.com>
   target:
     - target: AppImage
       arch:

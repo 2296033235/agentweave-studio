@@ -85,7 +85,11 @@ const stagePkg = {
   productName: 'AgentWeave Studio',
   version: rootPkg.version || '0.1.0',
   description: 'AgentWeave Studio — 纯本地多 Agent 协作工作台',
-  author: 'AgentWeave Studio',
+  homepage: 'https://github.com/2296033235/agentweave-studio',
+  author: {
+    name: 'Masen',
+    email: '2296033235@qq.com',
+  },
   type: 'module',
   main: 'main.mjs',
   dependencies: {

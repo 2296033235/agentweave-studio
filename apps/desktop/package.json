@@ -4,6 +4,8 @@
   "private": true,
   "type": "module",
   "description": "AgentWeave Studio Desktop (Electron)",
+  "homepage": "https://github.com/2296033235/agentweave-studio",
+  "author": "Masen <2296033235@qq.com>",
   "scripts": {
     "icon": "node scripts/generate-icon.mjs",
     "prepare:app": "node scripts/prepare.mjs",
