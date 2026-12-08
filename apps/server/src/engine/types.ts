@@ -1,4 +1,4 @@
-import type { JsonSchemaLike, OutputMode, ProviderType, ToolName } from '@agentweave/shared';
+import type { CliSessionInfo, JsonSchemaLike, OutputMode, ProviderType, ToolName } from '@agentweave/shared';
 import type { z } from 'zod';
 import type { ProviderSecretConfig } from '../services/providers';
 import type { EffectiveSettings } from '../services/settings';
@@ -47,6 +47,10 @@ export interface LlmRequest {
   outputSchema: JsonSchemaLike | null;
   tools: LlmToolHandle[];
   maxToolSteps: number;
+  /** AW 平台全局统一工作目录（未配置时为空串） */
+  workspaceRoot: string;
+  /** 未配置 workspaceRoot 时的默认本机 CLI 工作目录 */
+  defaultCliWorkspace: string;
   signal: AbortSignal;
   onToken(delta: string): void;
 }
@@ -55,6 +59,7 @@ export interface LlmResult {
   text: string;
   promptTokens: number;
   completionTokens: number;
+  cliSession?: CliSessionInfo;
 }
 
 export interface LlmAdapter {

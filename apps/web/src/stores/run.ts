@@ -1,6 +1,7 @@
 import {
   RUN_EVENT_TYPES,
   type AgentSnapshot,
+  type CliSessionInfo,
   type NodeExecution,
   type NodeStatus,
   type RunDetail,
@@ -18,6 +19,7 @@ export interface NodeRunView {
   outputText: string;
   outputJson: unknown;
   toolCalls: ToolCallTrace[];
+  cliSession?: CliSessionInfo | null;
   agentSnapshot: AgentSnapshot | null;
   promptTokens: number;
   completionTokens: number;
@@ -54,6 +56,7 @@ function nodeExecutionToView(n: NodeExecution): NodeRunView {
     outputText: n.outputText,
     outputJson: n.outputJson,
     toolCalls: n.toolCalls,
+    cliSession: n.cliSession ?? null,
     agentSnapshot: n.agentSnapshot,
     promptTokens: n.promptTokens,
     completionTokens: n.completionTokens,
@@ -193,6 +196,7 @@ export const useRunStore = create<RunState>((set, get) => ({
                 completionTokens: ev.completionTokens,
                 durationMs: ev.durationMs,
                 matchedHandle: ev.matchedHandle,
+                ...(ev.cliSession !== undefined ? { cliSession: ev.cliSession } : {}),
               },
             },
           };

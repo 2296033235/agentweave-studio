@@ -9,10 +9,10 @@ import { WorkbenchPage } from './pages/WorkbenchPage';
 import { useAppDataStore } from './stores/appData';
 
 const NAV_ITEMS = [
-  { to: '/workflows', label: '工作流画布', icon: Workflow },
-  { to: '/agents', label: 'Agent 角色库', icon: Bot },
-  { to: '/runs', label: '运行历史', icon: History },
-  { to: '/settings', label: '本地设置', icon: Settings },
+  { to: '/workflows', label: '工作流画布', shortLabel: '画布', icon: Workflow },
+  { to: '/agents', label: 'Agent 角色库', shortLabel: '角色库', icon: Bot },
+  { to: '/runs', label: '运行历史', shortLabel: '历史', icon: History },
+  { to: '/settings', label: '本地设置', shortLabel: '设置', icon: Settings },
 ] as const;
 
 function AppShell() {
@@ -24,30 +24,31 @@ function AppShell() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-900">
-      {/* 左侧窄图标导航栏 */}
-      <nav aria-label="主导航" className="flex w-16 shrink-0 flex-col items-center border-r border-slate-800 bg-slate-950 py-3 text-slate-400">
+      {/* 左侧主导航栏（图标 + 中文标签） */}
+      <nav aria-label="主导航" className="flex w-[72px] shrink-0 flex-col items-center border-r border-slate-800 bg-slate-950 py-3 text-slate-400">
         <div
-          className="mb-5 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-sm font-black text-white shadow-md"
+          className="mb-4 flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-sm font-black text-white shadow-md"
           title="AgentWeave Studio"
         >
           AW
         </div>
 
-        <div className="flex flex-1 flex-col items-center gap-2">
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+        <div className="flex flex-1 flex-col items-center gap-1.5 px-1.5">
+          {NAV_ITEMS.map(({ to, label, shortLabel, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
               title={label}
               className={({ isActive }) =>
-                `group flex h-11 w-11 flex-col items-center justify-center rounded-xl text-[10px] font-medium transition ${
+                `group flex w-14 flex-col items-center justify-center gap-1 rounded-xl py-2 text-[11px] font-medium leading-none transition ${
                   isActive
                     ? 'bg-indigo-600 text-white shadow-sm'
                     : 'text-slate-400 hover:bg-slate-800 hover:text-slate-100'
                 }`
               }
             >
-              <Icon className="h-5 w-5" />
+              <Icon className="h-[18px] w-[18px]" />
+              <span>{shortLabel}</span>
             </NavLink>
           ))}
         </div>

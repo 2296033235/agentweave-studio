@@ -25,8 +25,8 @@
   - 动态入度并发调度池（受 `max_concurrency` 控制，不粗糙按层阻塞）；
   - 条件分叉与菱形汇合跳过传播（单路跳过不阻塞汇合，全路跳过自动向下传播）；
   - 单节点失败默认 fail-fast 熔断 + `AbortController` 实时取消 + SSE 流式推送。
-- **多模型统一适配（Vercel AI SDK）**：支持 OpenAI 兼容接口（自定义 Base URL）、Google Gemini、本地 Ollama，以及开箱即用的零配置 **Mock Provider**。
-- **内置安全工具**：`web_search`（Tavily / Brave / 自定义 Webhook）、`http_request`（仅 http/https、15s 超时、1MB 上限、正文截断）、`fs_read` / `fs_write`（严格限定于 `workspace_root`，经过 `path.resolve` + `path.relative` + `fs.realpath` 三重防穿越校验）。
+- **多模型与本机 CLI Agent 统一适配**：支持 OpenAI 兼容接口（自定义 Base URL + 一键拉取上游模型列表）、Google Gemini、本地 Ollama、开箱即用的 **Mock Provider**，以及 **本机 CLI Agent 自动扫描与一键接入**（Claude Code / Codex / Gemini CLI / OpenClaw / OpenCode / Aider / Antigravity CLI / 自定义 CLI），复用本机登录态、流式吐字并在 Trace 中提供终端 `resume` 接管命令。
+- **AW 平台统一工作目录与内置安全工具**：所有模型的 `fs_read` / `fs_write`（经 `path.resolve` + `path.relative` + `fs.realpath` 三重防穿越校验）以及本机 CLI Agent 产生的文件统一保存在全局 `workspace_root` 目录内；另内置 `web_search`（Tavily / Brave / 自定义 Webhook）与 `http_request`（仅 http/https、15s 超时、1MB 上限、正文截断）。
 - **单文件本地持久化**：SQLite（`better-sqlite3` + Drizzle ORM），API Key 本地 AES-256-GCM 密文存储，接口仅返回脱敏掩码。
 
 ---

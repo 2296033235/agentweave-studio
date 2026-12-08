@@ -1,5 +1,5 @@
 import { asc, eq } from 'drizzle-orm';
-import { ProviderInputSchema, type ModelProviderPublic, type ProviderType } from '@agentweave/shared';
+import { ProviderInputSchema, type CliPresetId, type ModelProviderPublic, type ProviderType } from '@agentweave/shared';
 import type { z } from 'zod';
 import type { AppContext } from '../context';
 import { maskSecret } from '../crypto';
@@ -16,6 +16,8 @@ export interface ProviderSecretConfig {
   baseUrl: string;
   apiKey: string;
   defaultModel: string;
+  cliPreset: CliPresetId | '';
+  cliArgs: string[];
 }
 
 export function toPublicProvider(ctx: AppContext, row: ProviderRow): ModelProviderPublic {
@@ -26,6 +28,8 @@ export function toPublicProvider(ctx: AppContext, row: ProviderRow): ModelProvid
     type: row.type,
     baseUrl: row.baseUrl,
     defaultModel: row.defaultModel,
+    cliPreset: (row.cliPreset || '') as CliPresetId | '',
+    cliArgs: safeJsonParse<string[]>(row.cliArgsJson, []),
     isBuiltin: row.isBuiltin,
     hasApiKey: key.length > 0,
     apiKeyMasked: maskSecret(key),
@@ -59,6 +63,8 @@ export function getProviderSecretConfig(ctx: AppContext, id: string): ProviderSe
     baseUrl: row.baseUrl,
     apiKey: ctx.secrets.decrypt(row.apiKeyEncrypted),
     defaultModel: row.defaultModel,
+    cliPreset: (row.cliPreset || '') as CliPresetId | '',
+    cliArgs: safeJsonParse<string[]>(row.cliArgsJson, []),
   };
 }
 
@@ -78,6 +84,8 @@ export function createProvider(ctx: AppContext, input: z.infer<typeof ProviderIn
       baseUrl: input.baseUrl,
       apiKeyEncrypted: ctx.secrets.encrypt(input.apiKey ?? ''),
       defaultModel: input.defaultModel,
+      cliPreset: input.type === 'local_cli' ? (input.cliPreset ?? 'custom') : '',
+      cliArgsJson: JSON.stringify(input.type === 'local_cli' ? (input.cliArgs ?? []) : []),
       isBuiltin: opts.builtin ?? false,
       createdAt: ts,
       updatedAt: ts,
@@ -96,6 +104,12 @@ export function updateProvider(ctx: AppContext, id: string, input: z.infer<typeo
       type: input.type,
       baseUrl: input.baseUrl,
       defaultModel: input.defaultModel,
+      cliPreset: input.type === 'local_cli' ? (input.cliPreset ?? (row.cliPreset || 'custom')) : '',
+      ...(input.type === 'local_cli'
+        ? input.cliArgs !== undefined
+          ? { cliArgsJson: JSON.stringify(input.cliArgs) }
+          : {}
+        : { cliArgsJson: '[]' }),
       // apiKey 未提供时保持原值；提供空串表示清除
       ...(input.apiKey !== undefined ? { apiKeyEncrypted: ctx.secrets.encrypt(input.apiKey) } : {}),
       updatedAt: nowIso(),

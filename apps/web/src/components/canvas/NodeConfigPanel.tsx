@@ -435,7 +435,12 @@ function AgentConfigEditor({
             getFetchInput={() => {
               const prov = providers.find((p) => p.id === curProviderId);
               if (!prov) return null;
-              return { id: prov.id, type: prov.type, baseUrl: prov.baseUrl };
+              return {
+                id: prov.id,
+                type: prov.type,
+                baseUrl: prov.baseUrl,
+                ...(prov.cliPreset ? { cliPreset: prov.cliPreset } : {}),
+              };
             }}
           />
         </div>

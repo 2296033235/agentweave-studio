@@ -2,10 +2,11 @@ import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { dynamicTool, generateText, stepCountIs, streamText, type LanguageModel, type ToolSet } from 'ai';
-import type { ProviderModelItem, ProviderModelsResult, ProviderTestResult, ProviderType } from '@agentweave/shared';
+import type { CliPresetId, ProviderModelItem, ProviderModelsResult, ProviderTestResult, ProviderType } from '@agentweave/shared';
 import { redactSecrets } from '../../crypto';
 import type { ProviderSecretConfig } from '../../services/providers';
 import { errorMessage, type LlmAdapter, type LlmRequest, type LlmResult } from '../types';
+import { listLocalCliModels, testLocalCliProvider } from './local-cli';
 
 function normalizeOllamaBaseUrl(raw: string): string {
   const base = (raw.trim() || 'http://127.0.0.1:11434').replace(/\/+$/, '');
@@ -36,6 +37,8 @@ export function createLanguageModel(provider: Pick<ProviderSecretConfig, 'type' 
         baseURL: normalizeOllamaBaseUrl(provider.baseUrl),
         apiKey: provider.apiKey || 'ollama',
       })(model);
+    case 'local_cli':
+      throw new Error('本机 CLI Agent 不应走 AiSdkAdapter');
     case 'mock':
       throw new Error('Mock Provider 不应走 AiSdkAdapter');
   }
@@ -98,8 +101,12 @@ export async function testProviderConnection(cfg: {
   baseUrl: string;
   apiKey: string;
   model: string;
+  cliPreset?: CliPresetId | '';
 }): Promise<ProviderTestResult> {
   const started = Date.now();
+  if (cfg.type === 'local_cli') {
+    return testLocalCliProvider({ baseUrl: cfg.baseUrl, cliPreset: cfg.cliPreset });
+  }
   if (cfg.type === 'mock') {
     return {
       ok: true,
@@ -198,14 +205,19 @@ async function fetchJsonChecked(url: string, headers: Record<string, string>): P
   return { status: res.status, ok: res.ok, json, text };
 }
 
-/** 从上游提供方获取可用模型列表（OpenAI 兼容 / Google Gemini / Ollama / Mock） */
+/** 从上游提供方获取可用模型列表（OpenAI 兼容 / Google Gemini / Ollama / 本机 CLI / Mock） */
 export async function fetchProviderModels(cfg: {
   type: ProviderType;
   baseUrl: string;
   apiKey: string;
+  cliPreset?: CliPresetId | '';
 }): Promise<ProviderModelsResult> {
   const started = Date.now();
   const secrets = cfg.apiKey ? [cfg.apiKey] : [];
+
+  if (cfg.type === 'local_cli') {
+    return listLocalCliModels(cfg.cliPreset ?? '');
+  }
 
   if (cfg.type === 'mock') {
     return {

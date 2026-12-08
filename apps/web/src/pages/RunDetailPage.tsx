@@ -75,6 +75,7 @@ function RunDetailInner() {
         outputText: n.outputText,
         outputJson: n.outputJson,
         toolCalls: n.toolCalls,
+        cliSession: n.cliSession ?? null,
         agentSnapshot: n.agentSnapshot,
         promptTokens: n.promptTokens,
         completionTokens: n.completionTokens,

@@ -6,8 +6,12 @@ import { z } from 'zod';
 
 export const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-export const ProviderTypeSchema = z.enum(['openai_compatible', 'google_gemini', 'ollama', 'mock']);
+export const ProviderTypeSchema = z.enum(['openai_compatible', 'google_gemini', 'ollama', 'local_cli', 'mock']);
 export type ProviderType = z.infer<typeof ProviderTypeSchema>;
+
+export const CLI_PRESET_IDS = ['claude', 'codex', 'gemini', 'openclaw', 'opencode', 'aider', 'agy', 'custom'] as const;
+export const CliPresetIdSchema = z.enum(CLI_PRESET_IDS);
+export type CliPresetId = z.infer<typeof CliPresetIdSchema>;
 
 export const AgentRoleTypeSchema = z.enum(['master', 'worker']);
 export type AgentRoleType = z.infer<typeof AgentRoleTypeSchema>;
@@ -66,6 +70,10 @@ export const ProviderInputSchema = z.object({
   /** 未传或为 undefined 表示保持原值；空字符串表示清除 */
   apiKey: z.string().max(4000).optional(),
   defaultModel: z.string().trim().max(200).default(''),
+  /** 仅 type='local_cli' 时有效：内置 CLI 预设标识 */
+  cliPreset: CliPresetIdSchema.optional(),
+  /** 仅 type='local_cli' 时有效：自定义附加参数列表 */
+  cliArgs: z.array(z.string().max(1000)).max(50).optional(),
 });
 export type ProviderInput = z.input<typeof ProviderInputSchema>;
 
@@ -75,6 +83,8 @@ export const ProviderTestInputSchema = z.object({
   baseUrl: z.string().trim().max(500).default(''),
   apiKey: z.string().max(4000).optional(),
   model: z.string().trim().max(200).default(''),
+  cliPreset: CliPresetIdSchema.optional(),
+  cliArgs: z.array(z.string().max(1000)).max(50).optional(),
 });
 export type ProviderTestInput = z.input<typeof ProviderTestInputSchema>;
 
@@ -84,6 +94,8 @@ export interface ModelProviderPublic {
   type: ProviderType;
   baseUrl: string;
   defaultModel: string;
+  cliPreset: CliPresetId | '';
+  cliArgs: string[];
   isBuiltin: boolean;
   hasApiKey: boolean;
   apiKeyMasked: string;
@@ -103,6 +115,7 @@ export const ProviderModelsInputSchema = z.object({
   type: ProviderTypeSchema,
   baseUrl: z.string().trim().max(500).default(''),
   apiKey: z.string().max(4000).optional(),
+  cliPreset: CliPresetIdSchema.optional(),
 });
 export type ProviderModelsInput = z.input<typeof ProviderModelsInputSchema>;
 
@@ -116,6 +129,27 @@ export interface ProviderModelsResult {
   latencyMs: number;
   message: string;
   models: ProviderModelItem[];
+}
+
+export interface DetectedCliAgent {
+  presetId: CliPresetId;
+  name: string;
+  command: string;
+  found: boolean;
+  executablePath: string;
+  version: string;
+  description: string;
+  defaultModel: string;
+  supportsResume: boolean;
+}
+
+export interface CliSessionInfo {
+  presetId: CliPresetId;
+  executablePath: string;
+  cwd: string;
+  usingDefaultWorkspace: boolean;
+  sessionId?: string;
+  resumeCommand?: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -410,6 +444,7 @@ export interface NodeExecution {
   outputText: string;
   outputJson: unknown;
   toolCalls: ToolCallTrace[];
+  cliSession?: CliSessionInfo | null;
   promptTokens: number;
   completionTokens: number;
   durationMs: number | null;
@@ -467,6 +502,8 @@ export type RunEvent =
       durationMs: number;
       /** 条件门控命中的分支 handle */
       matchedHandle?: string;
+      /** 本机 CLI Agent 执行元数据（工作目录与可接管会话） */
+      cliSession?: CliSessionInfo | null;
     }
   | { type: 'node:skip'; runId: string; ts: string; nodeId: string; reason: string }
   | { type: 'node:error'; runId: string; ts: string; nodeId: string; error: string; status: 'failed' | 'cancelled' }

@@ -101,7 +101,9 @@ function AgentFlowNode({ id, data, selected, role }: NodeProps & { role: 'master
   const overridden = d.agentId ? getOverriddenFields({ ...d, overrides: d.overrides ?? {} }) : [];
   const cfg = merged.ok ? merged.config : null;
   const provider = cfg ? ctx.providersById.get(cfg.providerId) : undefined;
-  const modelLabel = cfg ? cfg.modelName || provider?.defaultModel || '未选模型' : '配置缺失';
+  const modelLabel = cfg
+    ? cfg.modelName || provider?.defaultModel || (provider?.type === 'local_cli' ? `${provider.cliPreset || 'CLI'}（默认）` : '未选模型')
+    : '配置缺失';
   const toolCount = cfg ? cfg.enabledTools.length : 0;
   const accentColor = cfg?.avatarColor ?? (role === 'master' ? '#7c3aed' : '#0ea5e9');
   const isMaster = role === 'master';

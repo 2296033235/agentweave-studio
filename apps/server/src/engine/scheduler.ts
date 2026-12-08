@@ -9,6 +9,7 @@ import {
   validateWithJsonSchema,
   type AgentNode,
   type AgentSnapshot,
+  type CliSessionInfo,
   type EffectiveAgentConfig,
   type NodeStatus,
   type RunEvent,
@@ -36,6 +37,7 @@ export interface NodeRuntime {
   outputText: string;
   outputJson: unknown;
   matchedHandle?: string;
+  cliSession?: CliSessionInfo;
   promptTokens: number;
   completionTokens: number;
   durationMs: number;
@@ -55,6 +57,7 @@ export interface SchedulerOptions {
   getAdapter: LlmResolver;
   tools: ToolRegistry;
   toolSettings: EffectiveSettings;
+  defaultCliWorkspace?: string;
   selfBaseUrl: string;
   emit: (ev: RunEvent) => void;
   signal: AbortSignal;
@@ -427,6 +430,8 @@ export class DagScheduler {
           outputSchema,
           tools: toolHandles,
           maxToolSteps,
+          workspaceRoot: this.opts.toolSettings.workspaceRoot,
+          defaultCliWorkspace: this.opts.defaultCliWorkspace ?? '',
           signal: nodeCtrl.signal,
           onToken: (delta) => {
             if (!delta || this.stopped) return;
@@ -457,6 +462,7 @@ export class DagScheduler {
           promptTokens: llmRes.promptTokens,
           completionTokens: llmRes.completionTokens,
           durationMs,
+          ...(llmRes.cliSession ? { cliSession: llmRes.cliSession } : {}),
         });
       }
     } catch (err) {
@@ -514,6 +520,7 @@ export class DagScheduler {
       completionTokens: number;
       durationMs: number;
       matchedHandle?: string;
+      cliSession?: CliSessionInfo;
     },
   ): void {
     const rt = this.runtimes.get(nodeId);
@@ -525,6 +532,7 @@ export class DagScheduler {
       rt.completionTokens = res.completionTokens;
       rt.durationMs = res.durationMs;
       rt.matchedHandle = res.matchedHandle;
+      rt.cliSession = res.cliSession;
     }
     this.internalState.set(nodeId, 'completed');
     this.emit({
@@ -538,6 +546,7 @@ export class DagScheduler {
       completionTokens: res.completionTokens,
       durationMs: res.durationMs,
       ...(res.matchedHandle !== undefined ? { matchedHandle: res.matchedHandle } : {}),
+      ...(res.cliSession !== undefined ? { cliSession: res.cliSession } : {}),
     });
     // 已停止时不再继续传播下游
     if (!this.stopped) {

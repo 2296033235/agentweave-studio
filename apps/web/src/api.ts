@@ -2,6 +2,7 @@ import type {
   Agent,
   AgentInput,
   AppSettingsPublic,
+  DetectedCliAgent,
   GraphValidationResult,
   ModelProviderPublic,
   ProviderInput,
@@ -74,6 +75,7 @@ export const api = {
     request<{ result: ProviderTestResult }>('/providers/test', { method: 'POST', body: JSON.stringify(input) }).then((r) => r.result),
   fetchProviderModels: (input: ProviderModelsInput) =>
     request<{ result: ProviderModelsResult }>('/providers/models', { method: 'POST', body: JSON.stringify(input) }).then((r) => r.result),
+  detectLocalCliAgents: () => request<{ agents: DetectedCliAgent[] }>('/cli-agents/detect').then((r) => r.agents),
 
   /* Agent 角色库 */
   listAgents: () => request<{ agents: Agent[] }>('/agents').then((r) => r.agents),

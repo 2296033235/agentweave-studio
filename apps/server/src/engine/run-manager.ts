@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { mergeAgentConfig, type Agent, type AgentNode, type RunDetail, type RunEvent, type ToolCallTrace } from '@agentweave/shared';
 import type { AppContext } from '../context';
 import { listAgents } from '../services/agents';
@@ -110,7 +111,9 @@ export class RunManager {
       const provider = providersById.get(merged.config.providerId);
       if (!provider) return { error: `模型提供方（${merged.config.providerId}）不存在` };
       const model = (merged.config.modelName || provider.defaultModel).trim();
-      if (!model) return { error: `节点「${node.data.label || node.id}」未指定模型名称，且提供方未配置默认模型` };
+      if (!model && provider.type !== 'local_cli') {
+        return { error: `节点「${node.data.label || node.id}」未指定模型名称，且提供方未配置默认模型` };
+      }
       return { config: merged.config, provider, model };
     };
 
@@ -140,6 +143,7 @@ export class RunManager {
       getAdapter: this.deps.getAdapter,
       tools: this.deps.tools,
       toolSettings: settings,
+      defaultCliWorkspace: path.join(this.ctx.config.dataDir, 'cli-workspaces'),
       selfBaseUrl: this.deps.selfBaseUrl,
       emit: handleEvent,
       signal: controller.signal,
@@ -208,6 +212,7 @@ export class RunManager {
           outputText: ev.outputText,
           outputJson: ev.outputJson,
           ...(buf ? { toolCalls: buf.toolCalls } : {}),
+          ...(ev.cliSession ? { cliSession: ev.cliSession } : {}),
           promptTokens: ev.promptTokens,
           completionTokens: ev.completionTokens,
           durationMs: ev.durationMs,

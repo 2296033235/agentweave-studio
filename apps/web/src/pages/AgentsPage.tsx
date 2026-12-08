@@ -450,7 +450,12 @@ export function AgentsPage() {
               getFetchInput={() => {
                 const prov = providersById.get(form.providerId);
                 if (!prov) return null;
-                return { id: prov.id, type: prov.type, baseUrl: prov.baseUrl };
+                return {
+                  id: prov.id,
+                  type: prov.type,
+                  baseUrl: prov.baseUrl,
+                  ...(prov.cliPreset ? { cliPreset: prov.cliPreset } : {}),
+                };
               }}
             />
           </div>

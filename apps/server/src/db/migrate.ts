@@ -105,6 +105,31 @@ CREATE TABLE IF NOT EXISTS app_meta (
 );
 `,
   },
+  {
+    version: 2,
+    name: 'local_cli_support',
+    sql: `
+CREATE TABLE model_providers_v2 (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('openai_compatible','google_gemini','ollama','local_cli','mock')),
+  base_url TEXT NOT NULL DEFAULT '',
+  api_key_encrypted TEXT NOT NULL DEFAULT '',
+  default_model TEXT NOT NULL DEFAULT '',
+  cli_preset TEXT NOT NULL DEFAULT '',
+  cli_args_json TEXT NOT NULL DEFAULT '[]',
+  is_builtin INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+INSERT INTO model_providers_v2 (id, name, type, base_url, api_key_encrypted, default_model, is_builtin, created_at, updated_at)
+  SELECT id, name, type, base_url, api_key_encrypted, default_model, is_builtin, created_at, updated_at FROM model_providers;
+DROP TABLE model_providers;
+ALTER TABLE model_providers_v2 RENAME TO model_providers;
+
+ALTER TABLE node_executions ADD COLUMN cli_session_json TEXT;
+`,
+  },
 ];
 
 export function runMigrations(sqlite: Database.Database): number[] {

@@ -16,6 +16,7 @@ import {
 } from '@agentweave/shared';
 import type { AppContext } from '../context';
 import { fetchProviderModels, testProviderConnection } from '../engine/llm/ai-sdk';
+import { detectLocalCliAgents } from '../engine/llm/local-cli';
 import type { RunManager } from '../engine/run-manager';
 import { cloneAgent, createAgent, deleteAgent, getAgentOrThrow, listAgents, updateAgent } from '../services/agents';
 import { createProvider, deleteProvider, getProviderSecretConfig, listProviders, updateProvider } from '../services/providers';
@@ -76,11 +77,13 @@ export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
     const apiKey = input.apiKey !== undefined ? input.apiKey : (saved?.apiKey ?? '');
     const baseUrl = input.baseUrl.trim() || saved?.baseUrl || '';
     const model = input.model.trim() || saved?.defaultModel || '';
+    const cliPreset = input.cliPreset ?? saved?.cliPreset ?? '';
     const result = await testProviderConnection({
       type: input.type,
       baseUrl,
       apiKey,
       model,
+      cliPreset,
     });
     return c.json({ result });
   });
@@ -90,12 +93,20 @@ export function createApiRouter(ctx: AppContext, runManager: RunManager): Hono {
     const saved = input.id ? getProviderSecretConfig(ctx, input.id) : null;
     const apiKey = input.apiKey !== undefined ? input.apiKey : (saved?.apiKey ?? '');
     const baseUrl = input.baseUrl.trim() || saved?.baseUrl || '';
+    const cliPreset = input.cliPreset ?? saved?.cliPreset ?? '';
     const result = await fetchProviderModels({
       type: input.type,
       baseUrl,
       apiKey,
+      cliPreset,
     });
     return c.json({ result });
+  });
+
+  /* ---------- 本机 CLI Agent 自动探测 ---------- */
+  api.get('/cli-agents/detect', async (c) => {
+    const agents = await detectLocalCliAgents();
+    return c.json({ agents });
   });
 
   /* ---------- Agent 角色资产 ---------- */

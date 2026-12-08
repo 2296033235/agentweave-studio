@@ -2,6 +2,7 @@ import { and, desc, eq, inArray } from 'drizzle-orm';
 import {
   WorkflowGraphSchema,
   type AgentSnapshot,
+  type CliSessionInfo,
   type NodeExecution,
   type NodeStatus,
   type RunDetail,
@@ -47,6 +48,7 @@ function rowToNode(row: NodeRow): NodeExecution {
     outputText: row.outputText,
     outputJson: safeJsonParse<unknown>(row.outputJson, null),
     toolCalls: safeJsonParse<ToolCallTrace[]>(row.toolCallsJson, []),
+    cliSession: safeJsonParse<CliSessionInfo | null>(row.cliSessionJson, null),
     promptTokens: row.promptTokens,
     completionTokens: row.completionTokens,
     durationMs: row.durationMs,
@@ -100,6 +102,7 @@ export interface NodeExecutionPatch {
   outputText?: string;
   outputJson?: unknown;
   toolCalls?: ToolCallTrace[];
+  cliSession?: CliSessionInfo | null;
   promptTokens?: number;
   completionTokens?: number;
   durationMs?: number;
@@ -116,6 +119,7 @@ export function updateNodeExecution(ctx: AppContext, runId: string, nodeId: stri
   if (p.outputText !== undefined) set.outputText = p.outputText;
   if (p.outputJson !== undefined) set.outputJson = p.outputJson === null ? null : JSON.stringify(p.outputJson);
   if (p.toolCalls !== undefined) set.toolCallsJson = JSON.stringify(p.toolCalls);
+  if (p.cliSession !== undefined) set.cliSessionJson = p.cliSession ? JSON.stringify(p.cliSession) : null;
   if (p.promptTokens !== undefined) set.promptTokens = p.promptTokens;
   if (p.completionTokens !== undefined) set.completionTokens = p.completionTokens;
   if (p.durationMs !== undefined) set.durationMs = p.durationMs;
